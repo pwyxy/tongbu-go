@@ -15,6 +15,11 @@
   "Simultaneous Go" is already used for the simul format
   (one player vs several opponents). They are different things.
 
+  v10 changes:
+  • Fixed mutual-suicide resolution so surrounding zero-liberty chains are
+    still captured simultaneously on the same turn neutrals are created.
+  • Replaced native browser confirm() dialogs with an in-page modal.
+
   v9 changes:
   • Removed the header subtitle line.
 -->
@@ -215,6 +220,10 @@
   }
   .download-option.primary span { color: rgba(255,255,255,0.85); }
   .download-option.primary strong { color: #fff; }
+  .confirm-modal-inner { max-width: 400px; text-align: center; }
+  .confirm-modal-inner p { color: var(--ink); margin: 8px 0 20px; font-size: 15px; }
+  .confirm-actions { display: flex; gap: 10px; justify-content: center; }
+  .confirm-actions button { flex: 1; }
   @media (max-width: 600px) {
     h1 { font-size: 20px; }
     .info-card .value { font-size: 16px; }
@@ -309,7 +318,7 @@
       <li>Both pick the same open collision → it becomes a <strong>closed collision</strong> (still a liberty, but not playable).</li>
       <li>Only one player picks an open collision → that player takes the point.</li>
       <li>Otherwise, place both stones, then <strong>simultaneously remove every chain with zero liberties</strong>.</li>
-      <li>If both just-placed stones are single stones with zero liberties → they become <strong>neutrals</strong> (permanent walls, score 0).</li>
+      <li>If both just-placed stones are single stones with zero liberties → those two points become <strong>neutrals</strong> (permanent walls, score 0), while any other zero-liberty chains on the board are still captured simultaneously.</li>
     </ol>
     <h3>Negotiation</h3>
     <p>At the start of any turn with collisions on the board, either player may propose freeing a closed collision. If both agree, it becomes an empty point again. No turn cost.</p>
@@ -357,6 +366,18 @@
       <span>Full game state for archiving or analysis.</span>
     </button>
     <button class="close-btn" id="close-download-btn">Cancel</button>
+  </div>
+</div>
+
+<!-- Confirm modal -->
+<div id="confirm-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="modal confirm-modal-inner">
+    <h2 id="confirm-title">Confirm</h2>
+    <p id="confirm-message"></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel-btn" type="button">Cancel</button>
+      <button id="confirm-ok-btn" type="button" class="primary">Confirm</button>
+    </div>
   </div>
 </div>
 
@@ -484,6 +505,7 @@ class Game {
       justPlaced.push({color: T_WHITE, x: wXY.x, y: wXY.y});
     }
 
+    let mutualPoints = null;
     if (justPlaced.length === 2) {
       const black = justPlaced.find(p => p.color === T_BLACK);
       const white = justPlaced.find(p => p.color === T_WHITE);
@@ -495,11 +517,7 @@ class Game {
             this.countLiberties(wc) === 0) {
           this.board[black.y][black.x].type = T_NEUTRAL;
           this.board[white.y][white.x].type = T_NEUTRAL;
-          return {
-            type: 'mutual-suicide',
-            points: [{x: black.x, y: black.y}, {x: white.x, y: white.y}],
-            bMove, wMove
-          };
+          mutualPoints = [{x: black.x, y: black.y}, {x: white.x, y: white.y}];
         }
       }
     }
@@ -508,6 +526,14 @@ class Game {
     for (const cap of captured) {
       if (cap.color === T_BLACK) this.captures.white += cap.count;
       else this.captures.black += cap.count;
+    }
+    if (mutualPoints) {
+      return {
+        type: 'mutual-suicide',
+        points: mutualPoints,
+        captured,
+        bMove, wMove
+      };
     }
     return { type: 'normal', justPlaced, captured, bMove, wMove };
   }
@@ -525,14 +551,17 @@ class Game {
         if (this.countLiberties(chain) === 0) toRemove.push({color: t, chain});
       }
     }
-    const captured = [];
+    const counts = { [T_BLACK]: 0, [T_WHITE]: 0 };
     for (const {color, chain} of toRemove) {
       for (const {x, y} of chain) {
         this.board[y][x].type = T_EMPTY;
         this.board[y][x].strikes = 0;
       }
-      captured.push({color, count: chain.length});
+      counts[color] += chain.length;
     }
+    const captured = [];
+    if (counts[T_BLACK] > 0) captured.push({color: T_BLACK, count: counts[T_BLACK]});
+    if (counts[T_WHITE] > 0) captured.push({color: T_WHITE, count: counts[T_WHITE]});
     return captured;
   }
 
@@ -938,7 +967,10 @@ function updateUI() {
     case 'black-pick':
       status.innerHTML = `<div><strong>Turn ${game.turn} — Black, choose your move.</strong> Click an empty point or an open collision.</div>`;
       addActionButton('Pass', 'danger', () => {
-        if (confirm('Pass this turn?')) { ui.blackMove = { type: 'pass' }; confirmMove(); }
+        askConfirm('Pass turn?', 'Black will pass this turn.', 'Pass', () => {
+          ui.blackMove = { type: 'pass' };
+          confirmMove();
+        });
       });
       if (ui.previewPoint) {
         addActionButton('Confirm move', 'primary', () => {
@@ -959,7 +991,10 @@ function updateUI() {
     case 'white-pick':
       status.innerHTML = `<div><strong>Turn ${game.turn} — White, choose your move.</strong> Click an empty point or an open collision.</div>`;
       addActionButton('Pass', 'danger', () => {
-        if (confirm('Pass this turn?')) { ui.whiteMove = { type: 'pass' }; confirmMove(); }
+        askConfirm('Pass turn?', 'White will pass this turn.', 'Pass', () => {
+          ui.whiteMove = { type: 'pass' };
+          confirmMove();
+        });
       });
       if (ui.previewPoint) {
         addActionButton('Confirm move', 'primary', () => {
@@ -1051,15 +1086,21 @@ function nextTurn() {
 }
 
 function freeCollision(x, y) {
-  if (!confirm(`Free the closed collision at ${coordName(x, y)}? Both players must agree.`)) return;
-  const p = ui.game.board[y][x];
-  if (p.type === T_COLLISION && p.strikes === 2) {
-    p.type = T_EMPTY;
-    p.strikes = 0;
-    drawBoard();
-    updateUI();
-    showToast(`Freed ${coordName(x, y)}.`);
-  }
+  askConfirm(
+    `Free ${coordName(x, y)}?`,
+    `Free the closed collision at ${coordName(x, y)}? Both players must agree.`,
+    'Free',
+    () => {
+      const p = ui.game.board[y][x];
+      if (p.type === T_COLLISION && p.strikes === 2) {
+        p.type = T_EMPTY;
+        p.strikes = 0;
+        drawBoard();
+        updateUI();
+        showToast(`Freed ${coordName(x, y)}.`);
+      }
+    }
+  );
 }
 
 function coordName(x, y) {
@@ -1076,8 +1117,13 @@ function resultMessage(r) {
       return `<strong>Collision!</strong> Both chose ${coordName(r.x, r.y)}. It is now an <em>open collision</em> — playable, still a liberty.`;
     case 'collision-closed':
       return `<strong>Closed collision.</strong> Both chose ${coordName(r.x, r.y)} again. It is now <em>closed</em> — still a liberty, no longer playable. Free it in negotiation if both agree.`;
-    case 'mutual-suicide':
-      return `<strong>Mutual suicide.</strong> Both stones had no liberties, so they became <em>neutrals</em> at ${r.points.map(p => coordName(p.x, p.y)).join(' and ')}.`;
+    case 'mutual-suicide': {
+      let msg = `<strong>Mutual suicide.</strong> Both stones had no liberties, so they became <em>neutrals</em> at ${r.points.map(p => coordName(p.x, p.y)).join(' and ')}.`;
+      if (r.captured && r.captured.length > 0) {
+        msg += ' Captured: ' + r.captured.map(c => `${c.count} ${c.color === T_BLACK ? 'black' : 'white'}`).join(', ') + '.';
+      }
+      return msg;
+    }
     case 'normal': {
       let msg = `<strong>Black:</strong> ${bStr} · <strong>White:</strong> ${wStr}.`;
       if (r.captured.length > 0) {
@@ -1097,7 +1143,12 @@ function shortResult(r) {
     case 'gameover': return 'Both pass — game over';
     case 'collision-open': return `Open collision at ${coordName(r.x, r.y)}`;
     case 'collision-closed': return `Closed collision at ${coordName(r.x, r.y)}`;
-    case 'mutual-suicide': return 'Mutual suicide → neutrals';
+    case 'mutual-suicide':
+      if (r.captured && r.captured.length > 0) {
+        return 'Neutrals + captures: ' + r.captured.map(c =>
+          `${c.count}${c.color === T_BLACK ? 'B' : 'W'}`).join(' ');
+      }
+      return 'Mutual suicide → neutrals';
     case 'normal':
       if (r.captured.length > 0) {
         return 'Captures: ' + r.captured.map(c =>
@@ -1122,6 +1173,7 @@ function newGame() {
   ui.turnStartSnapshot = snapshotState();
   closeHistory();
   closeDownload();
+  closeConfirm(false);
   const initialPhase = ui.game.listCollisions().length > 0 ? 'negotiation' : 'black-pick';
   setPhase(initialPhase);
 }
@@ -1393,7 +1445,7 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '9',
+    version: '10',
     boardSize: ui.game.size,
     date: new Date().toISOString(),
     finalScore: ui.game.score(),
@@ -1427,20 +1479,55 @@ function downloadGame() {
 const rulesModal = document.getElementById('rules-modal');
 const historyModal = document.getElementById('history-modal');
 const downloadModal = document.getElementById('download-modal');
+const confirmModal = document.getElementById('confirm-modal');
+let confirmCallbacks = { onOk: null, onCancel: null };
+
+function closeConfirm(runCancel) {
+  if (confirmModal.hidden) return;
+  confirmModal.hidden = true;
+  const cb = confirmCallbacks.onCancel;
+  confirmCallbacks = { onOk: null, onCancel: null };
+  if (runCancel && cb) cb();
+}
+
+function askConfirm(title, message, okLabel, onOk, onCancel) {
+  document.getElementById('confirm-title').textContent = title;
+  document.getElementById('confirm-message').textContent = message;
+  document.getElementById('confirm-ok-btn').textContent = okLabel || 'Confirm';
+  confirmCallbacks = { onOk: onOk || null, onCancel: onCancel || null };
+  confirmModal.hidden = false;
+}
+
+document.getElementById('confirm-ok-btn').addEventListener('click', () => {
+  const cb = confirmCallbacks.onOk;
+  confirmModal.hidden = true;
+  confirmCallbacks = { onOk: null, onCancel: null };
+  if (cb) cb();
+});
+document.getElementById('confirm-cancel-btn').addEventListener('click', () => closeConfirm(true));
+confirmModal.addEventListener('click', (e) => {
+  if (e.target === confirmModal) closeConfirm(true);
+});
 
 document.getElementById('new-game-btn').addEventListener('click', () => {
   if (ui.game && ui.game.turn > 1 && !ui.game.gameOver) {
-    if (!confirm('Start a new game? Current game will be lost.')) return;
+    askConfirm('Start a new game?', 'Current game will be lost.', 'New game', () => newGame());
+    return;
   }
   newGame();
 });
 
 document.getElementById('size-select').addEventListener('change', () => {
   if (ui.game && ui.game.turn > 1 && !ui.game.gameOver) {
-    if (!confirm('Changing board size starts a new game. Continue?')) {
-      document.getElementById('size-select').value = String(ui.game.size);
-      return;
-    }
+    const prevSize = String(ui.game.size);
+    askConfirm(
+      'Change board size?',
+      'Changing board size starts a new game. Continue?',
+      'Continue',
+      () => newGame(),
+      () => { document.getElementById('size-select').value = prevSize; }
+    );
+    return;
   }
   newGame();
 });
@@ -1487,6 +1574,7 @@ document.getElementById('dl-json-btn').addEventListener('click', () => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (!confirmModal.hidden) { closeConfirm(true); return; }
     if (!rulesModal.hidden) rulesModal.hidden = true;
     if (!historyModal.hidden) closeHistory();
     if (!downloadModal.hidden) closeDownload();
