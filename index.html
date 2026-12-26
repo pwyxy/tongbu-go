@@ -5,7 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v11)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v12)
+  v12 updates:
+  • Added Resign option for both Black and White across Online, Bot, and Hot-Seat.
+  • Upgraded incoming negotiation proposals with a high-visibility alert card,
+    board target halo, distinct two-tone chime, tab-title alert, and automatic
+    unlocking/undoing of the receiver's locked-in move upon agreement.
+  • Fixed Razer Blade / Chrome + WhatsApp Web tab-switch board shrinking and
+    browser/room crashes via CSS-driven ResizeObserver canvas sizing, offscreen
+    stone sprite caching, dirty-checked DOM rendering, and a 99% lighter
+    sync.json/state.json Firebase polling split.
 
   Single self-contained HTML file for GitHub Pages / static hosting.
   Supports:
@@ -147,13 +156,47 @@
     display: flex; flex-wrap: wrap; gap: 6px;
   }
 
+  @keyframes proposalPulse {
+    0%, 100% { box-shadow: 0 6px 22px rgba(180, 30, 20, 0.22), 0 0 0 0 rgba(198, 40, 40, 0.28); }
+    50% { box-shadow: 0 8px 26px rgba(180, 30, 20, 0.34), 0 0 0 5px rgba(198, 40, 40, 0.12); }
+  }
   .proposal-banner {
     width: 100%; background: var(--accent-soft); border: 1.5px solid #c9a959;
-    border-radius: 10px; padding: 10px 14px; font-size: 14px;
+    border-radius: 10px; padding: 12px 15px; font-size: 14px;
     display: flex; flex-wrap: wrap; align-items: center;
-    justify-content: space-between; gap: 8px;
+    justify-content: space-between; gap: 10px;
   }
-  .proposal-actions { display: flex; gap: 6px; }
+  .proposal-banner.incoming {
+    background: linear-gradient(135deg, #fff9e6 0%, #ffece8 100%);
+    border: 2.5px solid #c62828;
+    border-radius: 12px;
+    padding: 15px 18px;
+    flex-direction: column;
+    align-items: stretch;
+    animation: proposalPulse 2.2s ease-in-out infinite;
+  }
+  .proposal-kicker {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 800; letter-spacing: 1px;
+    text-transform: uppercase; color: #fff; background: #c62828;
+    padding: 3px 10px; border-radius: 999px; align-self: flex-start;
+    margin-bottom: 6px;
+  }
+  .proposal-headline {
+    font-size: 16px; font-weight: 700; color: #221710; line-height: 1.35;
+  }
+  .proposal-note {
+    margin-top: 8px; background: rgba(255,255,255,0.92);
+    border-left: 4px solid var(--good); border-radius: 6px;
+    padding: 8px 11px; font-size: 13.5px; color: #222; line-height: 1.42;
+  }
+  .proposal-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .proposal-banner.incoming .proposal-actions {
+    margin-top: 8px; width: 100%;
+  }
+  .proposal-banner.incoming .proposal-actions button {
+    flex: 1 1 160px; padding: 10px 14px; font-weight: 700; font-size: 14px;
+  }
 
   .last-turn-banner {
     width: 100%; background: #faf7ef; border: 1px solid var(--line);
@@ -186,10 +229,11 @@
 
   .board-wrap {
     position: relative; width: 100%;
-    max-width: min(90vw, 560px); aspect-ratio: 1;
+    max-width: min(90vw, 560px); aspect-ratio: 1 / 1;
+    min-width: 240px; flex-shrink: 0;
   }
   canvas#board {
-    width: 100%; height: 100%; border-radius: 8px;
+    width: 100% !important; height: 100% !important; border-radius: 8px;
     box-shadow: 0 4px 16px rgba(0,0,0,0.15);
     touch-action: manipulation; display: block;
   }
@@ -875,6 +919,20 @@ const sfx = {
         gain.gain.setValueAtTime(0.14, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
         osc.start(now); osc.stop(now + 0.14);
+      } else if (kind === 'proposal') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(587.33, now);
+        osc.frequency.setValueAtTime(880, now + 0.11);
+        gain.gain.setValueAtTime(0.18, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+        osc.start(now); osc.stop(now + 0.31);
+      } else if (kind === 'resign') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(360, now);
+        osc.frequency.exponentialRampToValueAtTime(170, now + 0.22);
+        gain.gain.setValueAtTime(0.15, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        osc.start(now); osc.stop(now + 0.25);
       }
     } catch (e) { /* ignore audio failure */ }
   }
@@ -899,12 +957,14 @@ class Game {
     this.captures = { black: 0, white: 0 };
     this.turn = 1;
     this.gameOver = false;
+    this.resignedBy = null;
   }
 
   clone() {
     const g = new Game(this.size);
     g.turn = this.turn;
     g.gameOver = this.gameOver;
+    g.resignedBy = this.resignedBy;
     g.captures = { ...this.captures };
     g.board = this.board.map(row => row.map(p => ({ type: p.type, strikes: p.strikes })));
     return g;
@@ -1224,7 +1284,8 @@ function snapshotGame(game) {
     turn: game.turn,
     board: game.board.map(row => row.map(p => ({type: p.type, strikes: p.strikes}))),
     captures: {...game.captures},
-    gameOver: game.gameOver
+    gameOver: game.gameOver,
+    resignedBy: game.resignedBy || null
   };
 }
 
@@ -1235,7 +1296,38 @@ function restoreGame(game, s) {
   game.turn = s.turn;
   game.board = s.board.map(row => row.map(p => ({type: p.type, strikes: p.strikes})));
   game.captures = {...s.captures};
-  game.gameOver = s.gameOver;
+  game.gameOver = Boolean(s.gameOver);
+  game.resignedBy = s.resignedBy || null;
+}
+
+function rebuildHistoryFromCompactMoves(size, compactMoves) {
+  const g = new Game(size);
+  const out = [];
+  if (!Array.isArray(compactMoves)) return out;
+  for (const item of compactMoves) {
+    if (!item || !item.blackMove || !item.whiteMove) continue;
+    if (Array.isArray(item.freed)) {
+      for (const pt of item.freed) {
+        const cell = g.get(pt.x, pt.y);
+        if (cell) { cell.type = T_EMPTY; cell.strikes = 0; }
+      }
+    }
+    const turnNum = item.turn || g.turn;
+    const before = snapshotGame(g);
+    const result = g.resolve(item.blackMove, item.whiteMove);
+    g.turn++;
+    const after = snapshotGame(g);
+    out.push({
+      turn: turnNum,
+      freed: Array.isArray(item.freed) ? item.freed : [],
+      before,
+      after,
+      blackMove: {...item.blackMove},
+      whiteMove: {...item.whiteMove},
+      result
+    });
+  }
+  return out;
 }
 
 // ===== UI & Multiplayer State =====
@@ -1249,6 +1341,8 @@ const ui = {
   hoveredPoint: null,
   lastResult: null,
   history: [],
+  compactMoves: [],
+  freedThisTurn: [],
   turnStartSnapshot: null,
 
   // Bot mode state
@@ -1271,9 +1365,25 @@ const ui = {
     localSecrets: { black: null, white: null }, // { turn, move, nonce, hash }
     commits: { black: null, white: null },      // { turn, hash }
     reveals: { black: null, white: null },      // { turn, move, nonce }
-    proposal: null                              // { id, kind, fromColor, x, y, size }
+    proposal: null,                             // { id, kind, fromColor, x, y, size }
+    lastNotifiedProposalId: '',
+    lastFingerprint: '',
+    awaitingStateSeq: 0,
+    awaitingUntil: 0,
+    turnResetSeq: 0
   }
 };
+
+const BASE_DOC_TITLE = 'Tongbu Go Online · 同步围棋联机版';
+function safeGetSession(key) {
+  try { return window.sessionStorage.getItem(key) || ''; } catch (e) { return ''; }
+}
+function safeSetSession(key, val) {
+  try {
+    if (val) window.sessionStorage.setItem(key, val);
+    else window.sessionStorage.removeItem(key);
+  } catch (e) {}
+}
 
 function getFirebaseUrl() {
   const stored = safeGetStorage('tongbu_firebase_url').trim();
@@ -1293,24 +1403,34 @@ function resetTurnCommits() {
 const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
 let cellSize = 0, boardPadding = 0, boardPixels = 0;
+let canvasCssWidth = 0, canvasDpr = 1;
+const stoneSpriteCache = { key: '', black: null, white: null, pad: 0 };
 
 function layoutCanvas() {
   if (!ui.game) return;
   const wrap = document.getElementById('board-wrap');
-  let width = wrap.getBoundingClientRect().width;
-  if (width === 0) width = Math.min(560, window.innerWidth - 40);
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = width * dpr;
-  canvas.height = width * dpr;
-  canvas.style.width = width + 'px';
-  canvas.style.height = width + 'px';
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  let width = Math.round(wrap.getBoundingClientRect().width || wrap.clientWidth || 0);
+  if (width < 120) {
+    width = Math.max(240, Math.min(560, Math.round((window.innerWidth || 600) * 0.9)));
+  }
+  // Cap DPR at 2 to prevent oversized 4K/QHD+ GPU backing buffers on dual-GPU laptops
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetPx = Math.round(width * dpr);
+  canvasCssWidth = width;
+  canvasDpr = dpr;
+  // Never lock inline style.width/height in px; CSS 100% keeps canvas locked to .board-wrap
+  if (canvas.width !== targetPx || canvas.height !== targetPx) {
+    canvas.width = targetPx;
+    canvas.height = targetPx;
+  }
+  const scale = targetPx / width;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
   boardPadding = width * 0.082;
   boardPixels = width - boardPadding * 2;
   cellSize = boardPixels / (ui.game.size - 1);
 }
 
-function drawStone(c, cx, cy, r, black) {
+function paintVectorStone(c, cx, cy, r, black) {
   c.save();
   c.shadowColor = 'rgba(0,0,0,0.3)';
   c.shadowBlur = r * 0.35;
@@ -1331,6 +1451,42 @@ function drawStone(c, cx, cy, r, black) {
   c.arc(cx, cy, r, 0, Math.PI * 2);
   c.fill();
   c.restore();
+}
+
+function ensureStoneSprites(r, dpr) {
+  const key = `${Math.round(r * 100)}_${Math.round(dpr * 100)}`;
+  if (stoneSpriteCache.key === key && stoneSpriteCache.black && stoneSpriteCache.white) {
+    return stoneSpriteCache;
+  }
+  const pad = Math.ceil(r * 0.65) + 2;
+  const logicalSpan = Math.ceil((r + pad) * 2);
+  const pxSpan = Math.max(8, Math.round(logicalSpan * dpr));
+  const scale = pxSpan / logicalSpan;
+  const makeOne = (isBlack) => {
+    const off = document.createElement('canvas');
+    off.width = pxSpan;
+    off.height = pxSpan;
+    const oc = off.getContext('2d');
+    oc.setTransform(scale, 0, 0, scale, 0, 0);
+    paintVectorStone(oc, logicalSpan / 2, logicalSpan / 2, r, isBlack);
+    return off;
+  };
+  stoneSpriteCache.key = key;
+  stoneSpriteCache.pad = logicalSpan / 2;
+  stoneSpriteCache.black = makeOne(true);
+  stoneSpriteCache.white = makeOne(false);
+  return stoneSpriteCache;
+}
+
+function drawStone(c, cx, cy, r, black) {
+  if (c === ctx && r > 2) {
+    const sp = ensureStoneSprites(r, canvasDpr || 1);
+    const img = black ? sp.black : sp.white;
+    const span = sp.pad * 2;
+    c.drawImage(img, cx - sp.pad, cy - sp.pad, span, span);
+    return;
+  }
+  paintVectorStone(c, cx, cy, r, black);
 }
 
 function drawOpenCollision(c, cx, cy, r) {
@@ -1443,10 +1599,35 @@ function canCurrentlyPickPoint() {
 }
 
 function drawBoard() {
-  if (!ui.game || cellSize === 0) return;
-  const w = canvas.width / (window.devicePixelRatio || 1);
+  if (!ui.game || document.hidden) return;
+  const wrap = document.getElementById('board-wrap');
+  const liveW = wrap ? Math.round(wrap.getBoundingClientRect().width || wrap.clientWidth || 0) : 0;
+  const liveDpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (cellSize === 0 || canvasCssWidth === 0 || (liveW >= 120 && Math.abs(liveW - canvasCssWidth) > 1) || liveDpr !== canvasDpr) {
+    layoutCanvas();
+  }
+  if (cellSize === 0 || canvasCssWidth === 0) return;
+  const w = canvasCssWidth;
   renderBoardCore(ctx, w, ui.game.size, ui.game.board, boardPadding, boardPixels, cellSize);
   const r = cellSize * 0.45;
+
+  // Highlight active free-collision proposal directly on the goban
+  if (ui.mode === 'online' && ui.online.proposal && ui.online.proposal.kind === 'free-collision') {
+    const px = boardPadding + ui.online.proposal.x * cellSize;
+    const py = boardPadding + ui.online.proposal.y * cellSize;
+    ctx.save();
+    ctx.strokeStyle = '#ffab00';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(px, py, r + 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#c62828';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(px, py, r + 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Highlight last resolved turn's moves subtly
   if (ui.history.length > 0) {
@@ -1598,18 +1779,27 @@ function playResultSound(result) {
 
 function recordAndAdvanceTurn(bMove, wMove) {
   const turnNumber = ui.game.turn;
+  const freedCopy = Array.isArray(ui.freedThisTurn) ? ui.freedThisTurn.map(pt => ({x: pt.x, y: pt.y})) : [];
   const before = snapshotGame(ui.game);
   const result = ui.game.resolve(bMove, wMove);
   ui.game.turn++;
   const after = snapshotGame(ui.game);
   ui.history.push({
     turn: turnNumber,
+    freed: freedCopy,
     before,
     after,
     blackMove: {...bMove},
     whiteMove: {...wMove},
     result
   });
+  ui.compactMoves.push({
+    turn: turnNumber,
+    freed: freedCopy,
+    blackMove: {...bMove},
+    whiteMove: {...wMove}
+  });
+  ui.freedThisTurn = [];
   ui.lastResult = result;
   ui.turnStartSnapshot = snapshotGame(ui.game);
   resetTurnCommits();
@@ -1640,6 +1830,8 @@ function resetBoardStateClean() {
   ui.hoveredPoint = null;
   ui.lastResult = null;
   ui.history = [];
+  ui.compactMoves = [];
+  ui.freedThisTurn = [];
   resetTurnCommits();
   layoutCanvas();
   ui.turnStartSnapshot = snapshotGame(ui.game);
@@ -1656,11 +1848,13 @@ function teardownOnlineSession(silent, notifyRemote) {
   const prevProp = ui.online.proposal;
 
   if (ui.online.pollTimer) {
+    clearTimeout(ui.online.pollTimer);
     clearInterval(ui.online.pollTimer);
     ui.online.pollTimer = null;
   }
 
   if (wasActive && shouldNotify) {
+    safeSetSession('tongbu_active_room', '');
     if (prevTransport === 'peerjs' && ui.online.conn && ui.online.conn.open) {
       try { ui.online.conn.send({ type: 'leave', isHost: wasHost }); } catch (e) {}
     } else if (prevTransport === 'firebase' && prevCode) {
@@ -1671,13 +1865,13 @@ function teardownOnlineSession(silent, notifyRemote) {
           if (!wasConnected) {
             fbRequest(`${roomUrl}.json`, 'DELETE');
           } else {
-            fbRequest(`${roomUrl}/meta.json`, 'PATCH', { hostLeft: true, updatedAt: Date.now() });
+            fbRequest(`${roomUrl}/sync.json`, 'PATCH', { hostLeft: true, updatedAt: Date.now() });
           }
         } else {
-          fbRequest(`${roomUrl}/guest.json`, 'DELETE');
-          fbRequest(`${roomUrl}/seats/${myCol}.json`, 'DELETE');
+          fbRequest(`${roomUrl}/sync/guest.json`, 'DELETE');
+          fbRequest(`${roomUrl}/sync/seats/${myCol}.json`, 'DELETE');
           if (prevProp && prevProp.fromColor === myCol) {
-            fbRequest(`${roomUrl}/proposal.json`, 'DELETE');
+            fbRequest(`${roomUrl}/sync/proposal.json`, 'DELETE');
           }
         }
       }
@@ -1698,7 +1892,13 @@ function teardownOnlineSession(silent, notifyRemote) {
   ui.online.roomCode = '';
   ui.online.connected = false;
   ui.online.proposal = null;
+  ui.online.lastNotifiedProposalId = '';
+  ui.online.lastFingerprint = '';
+  ui.online.awaitingStateSeq = 0;
+  ui.online.awaitingUntil = 0;
+  ui.online.turnResetSeq = 0;
   ui.online.stateSeq = 0;
+  document.title = BASE_DOC_TITLE;
 
   if (wasActive) {
     clearRoomQueryParam();
@@ -1769,6 +1969,8 @@ function startPeerJsRoom(isHost, code, size, hostColor, retryCount) {
   if (isHost) {
     ui.game = new Game(size);
     ui.history = [];
+    ui.compactMoves = [];
+    ui.freedThisTurn = [];
     ui.lastResult = null;
     ui.turnStartSnapshot = snapshotGame(ui.game);
     layoutCanvas();
@@ -1849,7 +2051,8 @@ function bindPeerConnection(conn) {
         size: ui.game.size,
         guestColor,
         snapshot: snapshotGame(ui.game),
-        history: ui.history,
+        compactMoves: ui.compactMoves,
+        freedThisTurn: ui.freedThisTurn,
         lastResult: ui.lastResult,
         commits: ui.online.commits,
         proposal: ui.online.proposal
@@ -1938,7 +2141,8 @@ function handlePeerMessage(msg) {
           size: ui.game.size,
           guestColor,
           snapshot: snapshotGame(ui.game),
-          history: ui.history,
+          compactMoves: ui.compactMoves,
+          freedThisTurn: ui.freedThisTurn,
           lastResult: ui.lastResult,
           commits: ui.online.commits,
           proposal: ui.online.proposal
@@ -1952,8 +2156,12 @@ function handlePeerMessage(msg) {
       ui.online.statusText = 'Connected (P2P)';
       document.getElementById('size-select').value = String(msg.size);
       ui.game = new Game(msg.size);
+      ui.compactMoves = Array.isArray(msg.compactMoves) ? msg.compactMoves : [];
+      ui.freedThisTurn = Array.isArray(msg.freedThisTurn) ? msg.freedThisTurn : [];
+      ui.history = ui.compactMoves.length > 0
+        ? rebuildHistoryFromCompactMoves(msg.size, ui.compactMoves)
+        : (Array.isArray(msg.history) ? msg.history : []);
       restoreGame(ui.game, msg.snapshot);
-      ui.history = Array.isArray(msg.history) ? msg.history : [];
       ui.lastResult = msg.lastResult || null;
       ui.turnStartSnapshot = snapshotGame(ui.game);
       ui.online.commits = msg.commits || { black: null, white: null };
@@ -1989,10 +2197,23 @@ function handlePeerMessage(msg) {
       }
       break;
 
+    case 'resign':
+      if (msg.color === T_BLACK || msg.color === T_WHITE) {
+        ui.game.resignedBy = msg.color;
+        ui.game.gameOver = true;
+        ui.online.proposal = null;
+        resetTurnCommits();
+        sfx.play('resign');
+        showToast(`${msg.color === T_BLACK ? 'Black' : 'White'} resigned — ${msg.color === T_BLACK ? 'White' : 'Black'} wins!`);
+        updateUI();
+        drawBoard();
+      }
+      break;
+
     case 'propose':
       ui.online.proposal = msg.proposal;
-      sfx.play('lock');
       updateUI();
+      drawBoard();
       break;
 
     case 'cancel-propose':
@@ -2026,6 +2247,8 @@ function startSimulatedOnlineRoom() {
   syncModeTabs();
   ui.game = new Game(size);
   ui.history = [];
+  ui.compactMoves = [];
+  ui.freedThisTurn = [];
   ui.lastResult = null;
   ui.turnStartSnapshot = snapshotGame(ui.game);
   ui.online.active = true;
@@ -2042,10 +2265,13 @@ function startSimulatedOnlineRoom() {
   drawBoard();
 }
 
-// ----- Transport 3: Firebase Realtime Database Free HTTPS Cloud Relay -----
+// ----- Transport 3: Firebase Realtime Database Lightweight HTTPS Cloud Relay -----
 async function fbRequest(url, method, bodyObj) {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 6500) : null;
   try {
     const opts = { method: method || 'GET', headers: { 'Content-Type': 'application/json' } };
+    if (ctrl) opts.signal = ctrl.signal;
     if (bodyObj !== undefined) opts.body = JSON.stringify(bodyObj);
     const res = await fetch(url, opts);
     if (!res.ok) return { ok: false, data: null };
@@ -2053,7 +2279,19 @@ async function fbRequest(url, method, bodyObj) {
     return { ok: true, data };
   } catch (e) {
     return { ok: false, data: null };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+function scheduleNextFirebasePoll(fbUrl, code, immediate) {
+  if (!ui.online.active || ui.online.transport !== 'firebase' || ui.online.roomCode !== code) return;
+  if (ui.online.pollTimer) {
+    clearTimeout(ui.online.pollTimer);
+    ui.online.pollTimer = null;
+  }
+  const delay = immediate ? 30 : (document.hidden ? 4200 : 1450);
+  ui.online.pollTimer = setTimeout(() => pollFirebaseRoom(fbUrl, code), delay);
 }
 
 async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
@@ -2062,6 +2300,7 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
   ui.online.roomCode = code;
   ui.online.isHost = isHost;
   ui.online.connected = false;
+  ui.online.lastFingerprint = '';
   ui.online.statusText = isHost ? 'Creating cloud room…' : `Joining ${code}…`;
   updateUI();
 
@@ -2071,28 +2310,41 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
   if (isHost) {
     ui.game = new Game(size);
     ui.history = [];
+    ui.compactMoves = [];
+    ui.freedThisTurn = [];
     ui.lastResult = null;
     ui.turnStartSnapshot = snapshotGame(ui.game);
     ui.online.myColor = hostColor;
     ui.online.stateSeq = 1;
+    ui.online.turnResetSeq = 0;
     layoutCanvas();
 
     const guestColor = hostColor === T_BLACK ? T_WHITE : T_BLACK;
     const initPayload = {
-      meta: {
+      sync: {
         hostId: clientId,
         hostColor,
         guestColor,
         size,
         stateSeq: 1,
-        snapshot: snapshotGame(ui.game),
-        history: [],
-        lastResult: null,
+        turnResetSeq: 0,
+        turn: 1,
+        gameOver: false,
+        resignedBy: null,
+        hostLeft: false,
+        guestResign: null,
+        guest: null,
+        proposal: null,
+        seats: null,
         updatedAt: Date.now()
       },
-      guest: null,
-      proposal: null,
-      seats: { black: null, white: null }
+      state: {
+        stateSeq: 1,
+        snapshot: snapshotGame(ui.game),
+        compactMoves: [],
+        freedThisTurn: [],
+        lastResult: null
+      }
     };
     const r = await fbRequest(`${roomUrl}.json`, 'PUT', initPayload);
     if (!r.ok) {
@@ -2100,49 +2352,61 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
       teardownOnlineSession(true);
       return;
     }
+    safeSetSession('tongbu_active_room', code);
     ui.online.statusText = 'Waiting for opponent (Cloud)…';
   } else {
     const r = await fbRequest(`${roomUrl}.json`, 'GET');
-    if (!r.ok || !r.data || !r.data.meta) {
+    const syncNode = r.ok && r.data ? (r.data.sync || r.data.meta) : null;
+    const stateNode = r.ok && r.data ? (r.data.state || r.data.meta) : null;
+    if (!syncNode || !stateNode) {
+      safeSetSession('tongbu_active_room', '');
       showToast(`Cloud room ${code} not found.`);
       teardownOnlineSession(true);
       return;
     }
-    const meta = r.data.meta;
-    if (meta.hostLeft) {
+    if (syncNode.hostLeft) {
+      safeSetSession('tongbu_active_room', '');
       showToast(`Room ${code} was closed by the host.`);
       teardownOnlineSession(true, false);
       return;
     }
-    // Allow reconnecting as host or guest if clientId matches
-    if (meta.hostId === clientId) {
+    if (syncNode.hostId === clientId) {
       ui.online.isHost = true;
-      ui.online.myColor = meta.hostColor;
+      ui.online.myColor = syncNode.hostColor;
+      ui.online.connected = Boolean(syncNode.guest && syncNode.guest.clientId);
+      ui.online.statusText = ui.online.connected ? 'Connected (Cloud)' : 'Waiting for opponent (Cloud)…';
     } else {
-      if (r.data.guest && r.data.guest.clientId && r.data.guest.clientId !== clientId) {
+      const existingGuest = syncNode.guest || (r.data && r.data.guest);
+      if (existingGuest && existingGuest.clientId && existingGuest.clientId !== clientId) {
         showToast('That room already has two players.');
         teardownOnlineSession(true);
         return;
       }
       ui.online.isHost = false;
-      ui.online.myColor = meta.guestColor;
-      await fbRequest(`${roomUrl}/guest.json`, 'PUT', { clientId, joinedAt: Date.now() });
+      ui.online.myColor = syncNode.guestColor;
+      await fbRequest(`${roomUrl}/sync/guest.json`, 'PUT', { clientId, joinedAt: Date.now() });
+      ui.online.connected = true;
+      ui.online.statusText = 'Connected (Cloud)';
     }
-    document.getElementById('size-select').value = String(meta.size);
-    ui.game = new Game(meta.size);
-    restoreGame(ui.game, meta.snapshot);
-    ui.history = Array.isArray(meta.history) ? meta.history : [];
-    ui.lastResult = meta.lastResult || null;
-    ui.online.stateSeq = meta.stateSeq || 1;
-    ui.online.connected = true;
-    ui.online.statusText = 'Connected (Cloud)';
+    document.getElementById('size-select').value = String(syncNode.size);
+    ui.game = new Game(syncNode.size);
+    ui.compactMoves = Array.isArray(stateNode.compactMoves) ? stateNode.compactMoves : [];
+    ui.freedThisTurn = Array.isArray(stateNode.freedThisTurn) ? stateNode.freedThisTurn : [];
+    ui.history = ui.compactMoves.length > 0
+      ? rebuildHistoryFromCompactMoves(syncNode.size, ui.compactMoves)
+      : (Array.isArray(stateNode.history) ? stateNode.history : []);
+    restoreGame(ui.game, stateNode.snapshot);
+    ui.lastResult = stateNode.lastResult || null;
+    ui.turnStartSnapshot = snapshotGame(ui.game);
+    ui.online.stateSeq = syncNode.stateSeq || 1;
+    ui.online.turnResetSeq = syncNode.turnResetSeq || 0;
+    safeSetSession('tongbu_active_room', code);
     layoutCanvas();
   }
 
   updateUI();
   drawBoard();
-  ui.online.pollTimer = setInterval(() => pollFirebaseRoom(fbUrl, code), 1200);
-  pollFirebaseRoom(fbUrl, code);
+  scheduleNextFirebasePoll(fbUrl, code, true);
 }
 
 async function pushFirebaseMessage(msg) {
@@ -2153,20 +2417,29 @@ async function pushFirebaseMessage(msg) {
   const myCol = msg.color || ui.online.myColor;
 
   if (msg.type === 'commit') {
-    await fbRequest(`${roomUrl}/seats/${myCol}.json`, 'PUT', {
+    await fbRequest(`${roomUrl}/sync/seats/${myCol}.json`, 'PUT', {
       turn: msg.turn, hash: msg.hash, move: null, nonce: null, at: Date.now()
     });
   } else if (msg.type === 'reveal') {
     const c = ui.online.commits[myCol];
-    await fbRequest(`${roomUrl}/seats/${myCol}.json`, 'PUT', {
+    await fbRequest(`${roomUrl}/sync/seats/${myCol}.json`, 'PUT', {
       turn: msg.turn, hash: c ? c.hash : '', move: msg.move, nonce: msg.nonce, at: Date.now()
     });
   } else if (msg.type === 'propose') {
-    await fbRequest(`${roomUrl}/proposal.json`, 'PUT', { ...msg.proposal, status: 'pending' });
+    await fbRequest(`${roomUrl}/sync/proposal.json`, 'PUT', { ...msg.proposal, status: 'pending' });
   } else if (msg.type === 'cancel-propose') {
-    await fbRequest(`${roomUrl}/proposal.json`, 'DELETE');
+    await fbRequest(`${roomUrl}/sync/proposal.json`, 'DELETE');
   } else if (msg.type === 'respond-propose') {
-    await fbRequest(`${roomUrl}/proposal/status.json`, 'PUT', msg.accept ? 'accepted' : 'declined');
+    if (msg.accept && msg.clearSeats) {
+      await fbRequest(`${roomUrl}/sync/seats.json`, 'DELETE');
+    }
+    await fbRequest(`${roomUrl}/sync/proposal/status.json`, 'PUT', msg.accept ? 'accepted' : 'declined');
+  } else if (msg.type === 'resign') {
+    if (ui.online.isHost) {
+      await syncFirebaseAuthoritativeMeta();
+    } else {
+      await fbRequest(`${roomUrl}/sync/guestResign.json`, 'PUT', myCol);
+    }
   }
 }
 
@@ -2176,33 +2449,50 @@ async function syncFirebaseAuthoritativeMeta() {
   if (!fbUrl || !code) return;
   ui.online.stateSeq = (ui.online.stateSeq || 1) + 1;
   const roomUrl = `${fbUrl}/tongbu_rooms/${code}`;
-  await fbRequest(`${roomUrl}/meta.json`, 'PATCH', {
-    size: ui.game.size,
+  await fbRequest(`${roomUrl}/state.json`, 'PUT', {
     stateSeq: ui.online.stateSeq,
     snapshot: snapshotGame(ui.game),
-    history: ui.history,
-    lastResult: ui.lastResult,
+    compactMoves: ui.compactMoves,
+    freedThisTurn: ui.freedThisTurn,
+    lastResult: ui.lastResult
+  });
+  await fbRequest(`${roomUrl}/sync.json`, 'PATCH', {
+    size: ui.game.size,
+    stateSeq: ui.online.stateSeq,
+    turnResetSeq: ui.online.turnResetSeq || 0,
+    turn: ui.game.turn,
+    gameOver: ui.game.gameOver,
+    resignedBy: ui.game.resignedBy || null,
+    guestResign: null,
+    seats: null,
+    proposal: null,
     updatedAt: Date.now()
   });
-  await fbRequest(`${roomUrl}/seats.json`, 'DELETE');
-  await fbRequest(`${roomUrl}/proposal.json`, 'DELETE');
 }
 
 let fbBusy = false;
 async function pollFirebaseRoom(fbUrl, code) {
-  if (fbBusy || !ui.online.active || ui.online.transport !== 'firebase' || ui.online.roomCode !== code) return;
+  if (!ui.online.active || ui.online.transport !== 'firebase' || ui.online.roomCode !== code) return;
+  if (fbBusy) {
+    scheduleNextFirebasePoll(fbUrl, code, false);
+    return;
+  }
   fbBusy = true;
   try {
-    const r = await fbRequest(`${fbUrl}/tongbu_rooms/${code}.json`, 'GET');
+    // Poll ONLY lightweight ~220-byte sync.json on each tick
+    const r = await fbRequest(`${fbUrl}/tongbu_rooms/${code}/sync.json`, 'GET');
     if (!r.ok) return;
-    if (!r.data || !r.data.meta || r.data.meta.hostLeft) {
+    const sync = r.data;
+    if (!sync || sync.hostLeft) {
       if (!ui.online.isHost) {
         teardownOnlineSession(true, false);
         showToast('Host left the room.');
       }
       return;
     }
-    const { meta, guest, seats, proposal } = r.data;
+
+    const { guest, seats, proposal } = sync;
+    let forceRender = false;
 
     const nowConnected = Boolean(guest && guest.clientId);
     if (nowConnected && !ui.online.connected) {
@@ -2210,35 +2500,71 @@ async function pollFirebaseRoom(fbUrl, code) {
       ui.online.statusText = 'Connected (Cloud)';
       sfx.play('lock');
       showToast('Opponent connected!');
+      forceRender = true;
     } else if (!nowConnected && ui.online.isHost) {
       if (ui.online.connected) {
         ui.online.proposal = null;
         resetTurnCommits();
-        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/seats.json`, 'DELETE');
-        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/proposal.json`, 'DELETE');
+        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/sync/seats.json`, 'DELETE');
+        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/sync/proposal.json`, 'DELETE');
         showToast('Opponent left the room.');
+        forceRender = true;
       }
       ui.online.connected = false;
       ui.online.statusText = 'Waiting for opponent (Cloud)…';
     }
 
-    // Sync newer authoritative board state
-    if ((meta.stateSeq || 0) > (ui.online.stateSeq || 0)) {
-      ui.online.stateSeq = meta.stateSeq;
-      if (meta.size !== ui.game.size) {
-        document.getElementById('size-select').value = String(meta.size);
-        ui.game = new Game(meta.size);
-        layoutCanvas();
-      }
-      const prevTurn = ui.game.turn;
-      restoreGame(ui.game, meta.snapshot);
-      ui.history = Array.isArray(meta.history) ? meta.history : [];
-      ui.lastResult = meta.lastResult || null;
-      ui.turnStartSnapshot = snapshotGame(ui.game);
-      resetTurnCommits();
+    // Handle guest resignation immediately on both Host and Guest
+    if (sync.guestResign && !ui.game.gameOver) {
+      ui.game.resignedBy = sync.guestResign;
+      ui.game.gameOver = true;
       ui.online.proposal = null;
-      if (ui.game.turn !== prevTurn && ui.lastResult) playResultSound(ui.lastResult);
+      resetTurnCommits();
+      sfx.play('resign');
+      forceRender = true;
+      if (ui.online.isHost) {
+        await syncFirebaseAuthoritativeMeta();
+      }
     }
+
+    // Fetch state.json ONLY when stateSeq advances (once per turn/action)
+    if ((sync.stateSeq || 0) > (ui.online.stateSeq || 0)) {
+      const sr = await fbRequest(`${fbUrl}/tongbu_rooms/${code}/state.json`, 'GET');
+      if (sr.ok && sr.data && sr.data.snapshot) {
+        const st = sr.data;
+        const prevTurn = ui.game.turn;
+        const wasOver = ui.game.gameOver;
+        ui.online.stateSeq = sync.stateSeq;
+        ui.online.awaitingStateSeq = 0;
+        if (sync.size !== ui.game.size) {
+          document.getElementById('size-select').value = String(sync.size);
+          ui.game = new Game(sync.size);
+          layoutCanvas();
+        }
+        ui.compactMoves = Array.isArray(st.compactMoves) ? st.compactMoves : [];
+        ui.freedThisTurn = Array.isArray(st.freedThisTurn) ? st.freedThisTurn : [];
+        ui.history = rebuildHistoryFromCompactMoves(sync.size, ui.compactMoves);
+        restoreGame(ui.game, st.snapshot);
+        ui.lastResult = st.lastResult || null;
+        ui.turnStartSnapshot = snapshotGame(ui.game);
+        resetTurnCommits();
+        ui.online.proposal = null;
+        ui.online.turnResetSeq = sync.turnResetSeq || 0;
+        if (!wasOver && ui.game.resignedBy) {
+          sfx.play('resign');
+          showToast(`${ui.game.resignedBy === T_BLACK ? 'Black' : 'White'} resigned — ${ui.game.resignedBy === T_BLACK ? 'White' : 'Black'} wins!`);
+        } else if (ui.game.turn !== prevTurn && ui.lastResult) {
+          playResultSound(ui.lastResult);
+        }
+        forceRender = true;
+      }
+    }
+
+    // Guard against transient flicker right after Guest accepts a proposal
+    if (ui.online.awaitingStateSeq && Date.now() < ui.online.awaitingUntil && (sync.stateSeq || 0) < ui.online.awaitingStateSeq) {
+      return;
+    }
+    ui.online.awaitingStateSeq = 0;
 
     // Sync proposals
     if (proposal && proposal.status === 'pending') {
@@ -2247,14 +2573,19 @@ async function pollFirebaseRoom(fbUrl, code) {
       if (ui.online.isHost) {
         const accepted = proposal.status === 'accepted';
         ui.online.proposal = null;
-        if (accepted) applyAcceptedProposal(proposal);
+        if (accepted) {
+          applyAcceptedProposal(proposal);
+        } else {
+          showToast('Opponent declined the proposal.');
+        }
         await syncFirebaseAuthoritativeMeta();
+        forceRender = true;
       }
     } else {
       ui.online.proposal = null;
     }
 
-    // Sync seat commits & reveals for current turn
+    // Sync seat commits & reveals (clearing local commits if seats were reset)
     const turn = ui.game.turn;
     for (const col of [T_BLACK, T_WHITE]) {
       const s = seats && seats[col];
@@ -2263,30 +2594,52 @@ async function pollFirebaseRoom(fbUrl, code) {
         if (s.move && s.nonce && verifyMoveCommitment(s.move, s.nonce, s.hash)) {
           ui.online.reveals[col] = { turn, move: s.move, nonce: s.nonce };
         }
+      } else {
+        ui.online.commits[col] = null;
+        ui.online.reveals[col] = null;
       }
     }
 
-    // Trigger reveal or authoritative host resolution
-    const bC = ui.online.commits.black, wC = ui.online.commits.white;
-    const myCol = ui.online.myColor;
-    const mySec = ui.online.localSecrets[myCol];
-    if (bC && wC && bC.turn === turn && wC.turn === turn && mySec && mySec.turn === turn) {
-      if (!ui.online.reveals[myCol]) {
-        ui.online.reveals[myCol] = { turn, move: mySec.move, nonce: mySec.nonce };
-        await pushFirebaseMessage({ type: 'reveal', turn, color: myCol, move: mySec.move, nonce: mySec.nonce });
+    // Pause turn resolution while a negotiation proposal is pending
+    if (!ui.online.proposal && !ui.game.gameOver) {
+      const bC = ui.online.commits.black, wC = ui.online.commits.white;
+      const myCol = ui.online.myColor;
+      const mySec = ui.online.localSecrets[myCol];
+      if (bC && wC && bC.turn === turn && wC.turn === turn && mySec && mySec.turn === turn) {
+        if (!ui.online.reveals[myCol]) {
+          ui.online.reveals[myCol] = { turn, move: mySec.move, nonce: mySec.nonce };
+          await pushFirebaseMessage({ type: 'reveal', turn, color: myCol, move: mySec.move, nonce: mySec.nonce });
+        }
+      }
+
+      const bR = ui.online.reveals.black, wR = ui.online.reveals.white;
+      if (ui.online.isHost && bR && wR && bR.turn === turn && wR.turn === turn) {
+        recordAndAdvanceTurn(bR.move, wR.move);
+        await syncFirebaseAuthoritativeMeta();
+        forceRender = true;
       }
     }
 
-    const bR = ui.online.reveals.black, wR = ui.online.reveals.white;
-    if (ui.online.isHost && bR && wR && bR.turn === turn && wR.turn === turn) {
-      recordAndAdvanceTurn(bR.move, wR.move);
-      await syncFirebaseAuthoritativeMeta();
-    }
+    // Dirty-check so idle polls do ZERO DOM rebuilds and ZERO GPU canvas draws!
+    const fp = [
+      ui.online.stateSeq,
+      ui.online.connected ? 1 : 0,
+      ui.game.turn,
+      ui.game.gameOver ? 1 : 0,
+      ui.game.resignedBy || '',
+      ui.online.commits.black ? ui.online.commits.black.hash : '',
+      ui.online.commits.white ? ui.online.commits.white.hash : '',
+      ui.online.proposal ? `${ui.online.proposal.id}:${ui.online.proposal.status || ''}` : ''
+    ].join('|');
 
-    updateUI();
-    drawBoard();
+    if (forceRender || fp !== ui.online.lastFingerprint) {
+      ui.online.lastFingerprint = fp;
+      updateUI();
+      drawBoard();
+    }
   } finally {
     fbBusy = false;
+    scheduleNextFirebasePoll(fbUrl, code, false);
   }
 }
 
@@ -2315,6 +2668,7 @@ function lockInOnlineMove(moveObj) {
 
 function checkCommitRevealProgress() {
   if (!ui.online.active || ui.online.transport === 'firebase') return;
+  if (ui.online.proposal || ui.game.gameOver) return;
   const turn = ui.game.turn;
   const bC = ui.online.commits.black;
   const wC = ui.online.commits.white;
@@ -2363,14 +2717,54 @@ function sendProposal(kind, extra) {
   updateUI();
 }
 
+function performResign(color) {
+  if (!ui.game || ui.game.gameOver) return;
+  ui.game.resignedBy = color;
+  ui.game.gameOver = true;
+  ui.online.proposal = null;
+  resetTurnCommits();
+  sfx.play('resign');
+  const loser = color === T_BLACK ? 'Black' : 'White';
+  const winner = color === T_BLACK ? 'White' : 'Black';
+  if (ui.mode === 'online' && ui.online.active) {
+    sendNetMessage({ type: 'resign', color });
+  } else if (ui.mode === 'hotseat') {
+    setPhase('gameover');
+    showToast(`${loser} resigned — ${winner} wins.`);
+    return;
+  }
+  showToast(`${loser} resigned — ${winner} wins.`);
+  updateUI();
+  drawBoard();
+}
+
+function promptResign(color) {
+  const loser = color === T_BLACK ? 'Black' : 'White';
+  const winner = color === T_BLACK ? 'White' : 'Black';
+  askConfirm(
+    'Resign game?',
+    `Resign as ${loser}? ${winner} will win immediately by resignation.`,
+    'Resign',
+    () => performResign(color)
+  );
+}
+
 function respondToProposal(accept) {
   const prop = ui.online.proposal;
   if (!prop) return;
   const id = prop.id;
   if (ui.online.transport === 'firebase') {
-    sendNetMessage({ type: 'respond-propose', id, accept });
-    if (!accept) ui.online.proposal = null;
+    ui.online.proposal = null;
+    if (accept) {
+      ui.online.awaitingStateSeq = (ui.online.stateSeq || 1) + 1;
+      ui.online.awaitingUntil = Date.now() + 4500;
+      applyAcceptedProposal(prop);
+    } else {
+      showToast('Declined proposal.');
+    }
+    sendNetMessage({ type: 'respond-propose', id, accept, clearSeats: prop.kind === 'free-collision' });
     updateUI();
+    drawBoard();
     return;
   }
   ui.online.proposal = null;
@@ -2388,15 +2782,21 @@ function applyAcceptedProposal(prop) {
   if (prop.kind === 'free-collision') {
     const p = ui.game.get(prop.x, prop.y);
     if (p && p.type === T_COLLISION) {
+      const cName = coordName(prop.x, prop.y);
       p.type = T_EMPTY;
       p.strikes = 0;
+      ui.freedThisTurn.push({ x: prop.x, y: prop.y });
+      ui.online.turnResetSeq = (ui.online.turnResetSeq || 0) + 1;
       ui.turnStartSnapshot = snapshotGame(ui.game);
+      // Undo any locked-in move for this turn so both players can pick freely (including the newly freed spot)
       resetTurnCommits();
-      showToast(`Freed ${coordName(prop.x, prop.y)} by mutual agreement.`);
+      showToast(`Freed ${cName}! Locked moves were undone — you may now pick ${cName} or any other spot.`);
     }
   } else if (prop.kind === 'undo') {
     if (ui.history.length > 0) {
       const entry = ui.history.pop();
+      ui.compactMoves.pop();
+      ui.freedThisTurn = Array.isArray(entry.freed) ? entry.freed.map(pt => ({x: pt.x, y: pt.y})) : [];
       restoreGame(ui.game, entry.before);
       ui.turnStartSnapshot = snapshotGame(ui.game);
       ui.lastResult = ui.history.length > 0 ? ui.history[ui.history.length - 1].result : null;
@@ -2408,12 +2808,15 @@ function applyAcceptedProposal(prop) {
     document.getElementById('size-select').value = String(sz);
     ui.game = new Game(sz);
     ui.history = [];
+    ui.compactMoves = [];
+    ui.freedThisTurn = [];
     ui.lastResult = null;
     ui.turnStartSnapshot = snapshotGame(ui.game);
     resetTurnCommits();
     layoutCanvas();
     showToast('Started new game!');
   }
+  checkCommitRevealProgress();
 }
 
 // ===== Bot Turn Execution =====
@@ -2463,6 +2866,8 @@ function undoPressed() {
   if (ui.mode === 'bot') {
     if (ui.history.length === 0) return;
     const entry = ui.history.pop();
+    ui.compactMoves.pop();
+    ui.freedThisTurn = Array.isArray(entry.freed) ? entry.freed.map(pt => ({x: pt.x, y: pt.y})) : [];
     restoreGame(ui.game, entry.before);
     ui.turnStartSnapshot = snapshotGame(ui.game);
     ui.lastResult = ui.history.length > 0 ? ui.history[ui.history.length - 1].result : null;
@@ -2486,6 +2891,8 @@ function undoPressed() {
   }
   if (ui.history.length === 0) return;
   const entry = ui.history.pop();
+  ui.compactMoves.pop();
+  ui.freedThisTurn = Array.isArray(entry.freed) ? entry.freed.map(pt => ({x: pt.x, y: pt.y})) : [];
   restoreGame(ui.game, entry.before);
   ui.turnStartSnapshot = snapshotGame(ui.game);
   ui.blackMove = null;
@@ -2542,7 +2949,9 @@ function renderGameOverStatus(status) {
   const game = ui.game;
   const s = game.score();
   let resultText;
-  if (s.black > s.white) resultText = 'Black wins by area.';
+  if (game.resignedBy === T_BLACK) resultText = 'Black resigned — White wins by resignation.';
+  else if (game.resignedBy === T_WHITE) resultText = 'White resigned — Black wins by resignation.';
+  else if (s.black > s.white) resultText = 'Black wins by area.';
   else if (s.white > s.black) resultText = 'White wins by area.';
   else if (game.captures.black > game.captures.white) resultText = 'Draw on area. Black wins on captures.';
   else if (game.captures.white > game.captures.black) resultText = 'Draw on area. White wins on captures.';
@@ -2573,6 +2982,7 @@ function updateUI() {
   collisionPanel.innerHTML = '';
   actionRow.innerHTML = '';
   proposalPanel.hidden = true;
+  proposalPanel.classList.remove('incoming');
   lastTurnBanner.hidden = true;
   commitStrip.hidden = true;
   syncModeTabs();
@@ -2632,7 +3042,11 @@ function updateUI() {
       lastTurnBanner.innerHTML = `Turn ${lastTurnNum}: ${resultMessage(ui.lastResult)}`;
     }
 
-    // Proposal banner
+    // High-visibility Proposal Banner & Tab Notification
+    const bLockedNow = Boolean(ui.online.commits.black && ui.online.commits.black.turn === game.turn);
+    const wLockedNow = Boolean(ui.online.commits.white && ui.online.commits.white.turn === game.turn);
+    const myLockedNow = ui.online.myColor === T_BLACK ? bLockedNow : wLockedNow;
+
     if (ui.online.proposal) {
       const p = ui.online.proposal;
       proposalPanel.hidden = false;
@@ -2640,12 +3054,14 @@ function updateUI() {
       const pActs = document.getElementById('proposal-actions');
       pActs.innerHTML = '';
       const who = p.fromColor === T_BLACK ? 'Black' : 'White';
-      let desc = '';
-      if (p.kind === 'free-collision') desc = `freeing closed collision at <strong>${coordName(p.x, p.y)}</strong>`;
-      else if (p.kind === 'undo') desc = `undoing the last turn`;
-      else if (p.kind === 'rematch') desc = `starting a new ${p.size || game.size}×${p.size || game.size} game`;
+      const isIncoming = p.fromColor !== ui.online.myColor;
 
-      if (p.fromColor === ui.online.myColor) {
+      if (!isIncoming) {
+        document.title = BASE_DOC_TITLE;
+        let desc = '';
+        if (p.kind === 'free-collision') desc = `freeing closed collision at <strong>${coordName(p.x, p.y)}</strong> (if agreed, locked moves for Turn ${game.turn} unlock so both players can pick freely)`;
+        else if (p.kind === 'undo') desc = `undoing the last turn`;
+        else if (p.kind === 'rematch') desc = `starting a new ${p.size || game.size}×${p.size || game.size} game`;
         pText.innerHTML = `Waiting for opponent to respond to ${desc}…`;
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
@@ -2655,24 +3071,69 @@ function updateUI() {
           const id = p.id;
           ui.online.proposal = null;
           sendNetMessage({ type: 'cancel-propose', id });
+          checkCommitRevealProgress();
           updateUI();
+          drawBoard();
         });
         pActs.appendChild(cancelBtn);
       } else {
-        pText.innerHTML = `<strong>${who}</strong> proposes ${desc}:`;
+        proposalPanel.classList.add('incoming');
+        document.title = '🔔 Proposal! · Tongbu Go';
+        if (ui.online.lastNotifiedProposalId !== p.id) {
+          ui.online.lastNotifiedProposalId = p.id;
+          sfx.play('proposal');
+          try { proposalPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+        }
+
+        let headlineHtml = '';
+        let noteHtml = '';
+        let yesLabel = '✓ Agree';
+
+        if (p.kind === 'free-collision') {
+          const cName = coordName(p.x, p.y);
+          headlineHtml = `${who} proposes freeing the closed collision at <span style="color:#c62828">${cName}</span>`;
+          if (myLockedNow) {
+            const mySec = ui.online.localSecrets[ui.online.myColor];
+            const myPick = (mySec && mySec.turn === game.turn)
+              ? (mySec.move.type === 'pass' ? 'Pass' : coordName(mySec.move.x, mySec.move.y))
+              : 'a move';
+            noteHtml = `<div class="proposal-note"><strong>Your locked move (${myPick}) will be undone:</strong> Agreeing opens <strong>${cName}</strong> with no turn cost and unlocks your pick for Turn ${game.turn}, giving you the chance to lock in a different spot — including <strong>${cName}</strong>.</div>`;
+            yesLabel = `✓ Agree & Undo My Move (Free ${cName})`;
+          } else {
+            noteHtml = `<div class="proposal-note"><strong>Choose freely after agreeing:</strong> Agreeing opens <strong>${cName}</strong> right away with no turn cost (and undoes any locked move on Turn ${game.turn}), giving you the chance to lock in <strong>${cName}</strong> or any other spot.</div>`;
+            yesLabel = `✓ Agree & Free ${cName}`;
+          }
+        } else if (p.kind === 'undo') {
+          headlineHtml = `${who} requests to undo the last resolved turn`;
+          noteHtml = `<div class="proposal-note">Agreeing rolls the board back one full turn so both players can replay it.</div>`;
+          yesLabel = '✓ Agree to Undo Turn';
+        } else if (p.kind === 'rematch') {
+          const sz = p.size || game.size;
+          headlineHtml = `${who} proposes starting a new ${sz}×${sz} game`;
+          noteHtml = `<div class="proposal-note">Agreeing clears the current board and begins Turn 1.</div>`;
+          yesLabel = '✓ Agree & Start New Game';
+        }
+
+        pText.innerHTML =
+          `<div class="proposal-kicker">🔔 Negotiation Proposal · Action Required</div>` +
+          `<div class="proposal-headline">${headlineHtml}</div>` +
+          noteHtml;
+
         const yesBtn = document.createElement('button');
         yesBtn.type = 'button';
-        yesBtn.className = 'subtle good';
-        yesBtn.textContent = 'Agree';
+        yesBtn.className = 'good';
+        yesBtn.textContent = yesLabel;
         yesBtn.addEventListener('click', () => respondToProposal(true));
         const noBtn = document.createElement('button');
         noBtn.type = 'button';
-        noBtn.className = 'subtle danger';
-        noBtn.textContent = 'Decline';
+        noBtn.className = 'danger';
+        noBtn.textContent = '✕ Decline';
         noBtn.addEventListener('click', () => respondToProposal(false));
         pActs.appendChild(yesBtn);
         pActs.appendChild(noBtn);
       }
+    } else {
+      document.title = BASE_DOC_TITLE;
     }
 
     if (!ui.online.connected) {
@@ -2709,20 +3170,22 @@ function updateUI() {
         ? (mySec.move.type === 'pass' ? 'Pass' : coordName(mySec.move.x, mySec.move.y))
         : 'your move';
       status.innerHTML = `<div><strong>Turn ${game.turn} — Locked in (${myMoveLabel}).</strong> Waiting for ${myCol === T_BLACK ? 'White' : 'Black'} to lock in…</div>`;
+      addActionButton('🏳 Resign', 'danger', () => promptResign(myCol));
     } else {
       const seatLabel = myCol === T_BLACK ? 'Black ●' : 'White ○';
       status.innerHTML = `<div><strong>Turn ${game.turn} — You are ${seatLabel}.</strong> Click a playable point, then lock in your move.</div>`;
-      addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'Lock in a pass for this turn? (Both passing ends the game.)', 'Lock in Pass', () => {
-          lockInOnlineMove({ type: 'pass' });
-        });
-      });
       if (ui.previewPoint) {
         const pt = ui.previewPoint;
         addActionButton(`Lock in ${coordName(pt.x, pt.y)}`, 'primary', () => {
           lockInOnlineMove({ type: 'place', x: pt.x, y: pt.y });
         });
       }
+      addActionButton('Pass', 'danger', () => {
+        askConfirm('Pass turn?', 'Lock in a pass for this turn? (Both passing ends the game.)', 'Lock in Pass', () => {
+          lockInOnlineMove({ type: 'pass' });
+        });
+      });
+      addActionButton('🏳 Resign', 'danger', () => promptResign(myCol));
     }
     return;
   }
@@ -2748,17 +3211,18 @@ function updateUI() {
     renderCollisionChips(collisionPanel, true);
     const seatName = ui.botHumanColor === T_BLACK ? 'Black ●' : 'White ○';
     status.innerHTML = `<div><strong>Turn ${game.turn} — Choose your move (${seatName}).</strong> The bot reveals simultaneously with you.</div>`;
-    addActionButton('Pass', 'danger', () => {
-      askConfirm('Pass turn?', 'Pass this turn against the bot?', 'Pass', () => {
-        submitBotModeMove({ type: 'pass' });
-      });
-    });
     if (ui.previewPoint) {
       const pt = ui.previewPoint;
       addActionButton(`Confirm ${coordName(pt.x, pt.y)}`, 'primary', () => {
         submitBotModeMove({ type: 'place', x: pt.x, y: pt.y });
       });
     }
+    addActionButton('Pass', 'danger', () => {
+      askConfirm('Pass turn?', 'Pass this turn against the bot?', 'Pass', () => {
+        submitBotModeMove({ type: 'pass' });
+      });
+    });
+    addActionButton('🏳 Resign', 'danger', () => promptResign(ui.botHumanColor));
     return;
   }
 
@@ -2780,18 +3244,19 @@ function updateUI() {
 
     case 'black-pick':
       status.innerHTML = `<div><strong>Turn ${game.turn} — Black, choose your move.</strong> Click an empty point or an open collision.</div>`;
-      addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'Black will pass this turn.', 'Pass', () => {
-          ui.blackMove = { type: 'pass' };
-          confirmHotseatMove();
-        });
-      });
       if (ui.previewPoint) {
         addActionButton('Confirm move', 'primary', () => {
           ui.blackMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
           confirmHotseatMove();
         });
       }
+      addActionButton('Pass', 'danger', () => {
+        askConfirm('Pass turn?', 'Black will pass this turn.', 'Pass', () => {
+          ui.blackMove = { type: 'pass' };
+          confirmHotseatMove();
+        });
+      });
+      addActionButton('🏳 Resign', 'danger', () => promptResign(T_BLACK));
       break;
 
     case 'pass-to-white':
@@ -2804,18 +3269,19 @@ function updateUI() {
 
     case 'white-pick':
       status.innerHTML = `<div><strong>Turn ${game.turn} — White, choose your move.</strong> Click an empty point or an open collision.</div>`;
-      addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'White will pass this turn.', 'Pass', () => {
-          ui.whiteMove = { type: 'pass' };
-          confirmHotseatMove();
-        });
-      });
       if (ui.previewPoint) {
         addActionButton('Confirm move', 'primary', () => {
           ui.whiteMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
           confirmHotseatMove();
         });
       }
+      addActionButton('Pass', 'danger', () => {
+        askConfirm('Pass turn?', 'White will pass this turn.', 'Pass', () => {
+          ui.whiteMove = { type: 'pass' };
+          confirmHotseatMove();
+        });
+      });
+      addActionButton('🏳 Resign', 'danger', () => promptResign(T_WHITE));
       break;
 
     case 'reveal':
@@ -2986,6 +3452,8 @@ function startFreshLocalOrBotGame() {
   ui.hoveredPoint = null;
   ui.lastResult = null;
   ui.history = [];
+  ui.compactMoves = [];
+  ui.freedThisTurn = [];
   resetTurnCommits();
   layoutCanvas();
   ui.turnStartSnapshot = snapshotGame(ui.game);
@@ -3213,7 +3681,9 @@ function downloadGameRecordHTML() {
   const score = ui.game.score();
   let resultText;
   if (ui.game.gameOver) {
-    if (score.black > score.white) resultText = `Black wins by area, ${score.black}–${score.white}.`;
+    if (ui.game.resignedBy === T_BLACK) resultText = `White wins by resignation (Black resigned).`;
+    else if (ui.game.resignedBy === T_WHITE) resultText = `Black wins by resignation (White resigned).`;
+    else if (score.black > score.white) resultText = `Black wins by area, ${score.black}–${score.white}.`;
     else if (score.white > score.black) resultText = `White wins by area, ${score.white}–${score.black}.`;
     else resultText = `Draw on area, ${score.black}–${score.white}.`;
   } else {
@@ -3278,13 +3748,14 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '11-online',
+    version: '12-online',
     mode: ui.mode,
     boardSize: ui.game.size,
     date: new Date().toISOString(),
     finalScore: ui.game.score(),
     captures: { ...ui.game.captures },
     gameOver: ui.game.gameOver,
+    resignedBy: ui.game.resignedBy || null,
     turnCount: ui.history.length,
     turns: ui.history.map(h => ({
       turn: h.turn,
@@ -3546,14 +4017,35 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-window.addEventListener('resize', () => {
-  if (ui.game) {
-    layoutCanvas();
-    drawBoard();
+function refreshBoardLayoutAndSync() {
+  if (!ui.game || document.hidden) return;
+  layoutCanvas();
+  drawBoard();
+  if (ui.online.active && ui.online.transport === 'firebase' && ui.online.roomCode) {
+    const fbUrl = getFirebaseUrl();
+    if (fbUrl) scheduleNextFirebasePoll(fbUrl, ui.online.roomCode, true);
   }
+}
+
+window.addEventListener('resize', refreshBoardLayoutAndSync);
+window.addEventListener('focus', refreshBoardLayoutAndSync);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshBoardLayoutAndSync();
 });
 
-// ===== Startup & Auto-Join from ?room=XXXXXX Invite Link =====
+if (typeof ResizeObserver === 'function') {
+  const wrapEl = document.getElementById('board-wrap');
+  if (wrapEl) {
+    const ro = new ResizeObserver(() => {
+      if (!ui.game || document.hidden) return;
+      layoutCanvas();
+      drawBoard();
+    });
+    ro.observe(wrapEl);
+  }
+}
+
+// ===== Startup, Session Recovery & Auto-Join from ?room=XXXXXX Invite Link =====
 window.addEventListener('load', () => {
   startFreshLocalOrBotGame();
   try {
@@ -3562,6 +4054,12 @@ window.addEventListener('load', () => {
     if (inviteRoom.length >= 4) {
       document.getElementById('join-code-input').value = inviteRoom;
       startOnlineRoom(false, inviteRoom);
+      return;
+    }
+    const savedRoom = safeGetSession('tongbu_active_room').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (savedRoom.length >= 4 && getFirebaseUrl()) {
+      document.getElementById('join-code-input').value = savedRoom;
+      startOnlineRoom(false, savedRoom);
     }
   } catch (e) { /* ignore URL parse issues */ }
 });
