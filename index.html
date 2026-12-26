@@ -5,7 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v12)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v14)
+  v14 updates:
+  • Fixed two-step capture precedence so uncontestedly captured 0-liberty groups
+    are removed BEFORE evaluating newly played capturing stones (preserving
+    capturing stones on eye captures, ko captures, eye-clearing captures, and
+    separate simultaneous captures, while keeping true mutual clashes symmetric
+    and turning isolated 0-liberty mutual single-stone collisions into neutrals).
+  v13 updates:
+  • Enforced standard Go non-suicide (illegal self-capture) rule at move
+    selection and engine sanitization: players cannot place on the final liberty
+    of their own group (or into a zero-liberty point) unless that placement
+    reduces an adjacent opponent group to zero liberties.
   v12 updates:
   • Added Resign option for both Black and White across Online, Bot, and Hot-Seat.
   • Upgraded incoming negotiation proposals with a high-visibility alert card,
@@ -587,15 +598,15 @@
     </div>
     <p><strong>Both players move at the same time.</strong> No first-move advantage. No komi.</p>
     <h3>On your turn</h3>
-    <p>Both players secretly choose a move, then reveal together. A move is: play an empty point, play an open collision, or pass.</p>
+    <p>Both players secretly choose a move, then reveal together. A move is: play an empty point, play an open collision, or pass. As in standard Go, <strong>self-capture (suicide)</strong> is illegal — you cannot play a point that leaves your group with zero liberties on the current board unless that stone simultaneously reduces an adjacent opponent group to zero liberties.</p>
     <h3>Resolution</h3>
     <ol>
       <li>Both pass → game over.</li>
       <li>Both pick the same empty point → that point becomes an <strong>open collision</strong> (playable, counts as a liberty).</li>
       <li>Both pick the same open collision → it becomes a <strong>closed collision</strong> (still a liberty, but not playable).</li>
       <li>Only one player picks an open collision → that player takes the point.</li>
-      <li>Otherwise, place both stones, then <strong>simultaneously remove every chain with zero liberties</strong>.</li>
-      <li>If both just-placed stones are single stones with zero liberties → those two points become <strong>neutrals</strong> (permanent walls, score 0), while any other zero-liberty chains on the board are still captured simultaneously.</li>
+      <li>Otherwise, place both stones and resolve <strong>uncontested captures first</strong>: any zero-liberty group that did not itself deal a counter-capturing blow on this turn is removed first, so a stone capturing an opponent group in atari stays on the board just like in standard Go.</li>
+      <li>If any chains <em>still</em> have zero liberties after uncontested captures are cleared: two newly placed isolated single stones both still at zero liberties become permanent <strong>neutrals</strong> (walls, score 0), and any other remaining zero-liberty chains are captured simultaneously.</li>
     </ol>
     <h3>Negotiation</h3>
     <p>Before moves resolve on any turn with collisions on the board, either player may propose freeing a closed collision. If both agree, it becomes an empty point again with no turn cost.</p>
@@ -1023,18 +1034,52 @@ class Game {
     return libs.size;
   }
 
-  sanitizeMove(move) {
+  isSelfCapture(color, x, y) {
+    if (color !== T_BLACK && color !== T_WHITE) return false;
+    const p = this.get(x, y);
+    if (!p) return false;
+    if (p.type !== T_EMPTY && !(p.type === T_COLLISION && p.strikes === 1)) return false;
+
+    const oppColor = color === T_BLACK ? T_WHITE : T_BLACK;
+    const prevType = p.type;
+    const prevStrikes = p.strikes;
+    p.type = color;
+    p.strikes = 0;
+    try {
+      const myChain = this.findChain(x, y);
+      if (this.countLiberties(myChain) > 0) return false;
+
+      // 0 liberties for own chain: legal only if this stone drops an adjacent opponent chain to 0 liberties
+      for (const n of this.neighbors(x, y)) {
+        if (n.point.type === oppColor) {
+          const oppChain = this.findChain(n.x, n.y);
+          if (this.countLiberties(oppChain) === 0) return false;
+        }
+      }
+      return true;
+    } finally {
+      p.type = prevType;
+      p.strikes = prevStrikes;
+    }
+  }
+
+  isLegalPlace(color, x, y) {
+    const p = this.get(x, y);
+    if (!p) return false;
+    if (p.type !== T_EMPTY && !(p.type === T_COLLISION && p.strikes === 1)) return false;
+    if (color && this.isSelfCapture(color, x, y)) return false;
+    return true;
+  }
+
+  sanitizeMove(move, color) {
     if (!move || move.type === 'pass') return { type: 'pass' };
-    const p = this.get(move.x, move.y);
-    if (!p) return { type: 'pass' };
-    if (p.type === T_EMPTY) return { type: 'place', x: move.x, y: move.y };
-    if (p.type === T_COLLISION && p.strikes === 1) return { type: 'place', x: move.x, y: move.y };
-    return { type: 'pass' };
+    if (!this.isLegalPlace(color, move.x, move.y)) return { type: 'pass' };
+    return { type: 'place', x: move.x, y: move.y };
   }
 
   resolve(blackMove, whiteMove) {
-    const bMove = this.sanitizeMove(blackMove);
-    const wMove = this.sanitizeMove(whiteMove);
+    const bMove = this.sanitizeMove(blackMove, T_BLACK);
+    const wMove = this.sanitizeMove(whiteMove, T_WHITE);
 
     if (bMove.type === 'pass' && wMove.type === 'pass') {
       this.gameOver = true;
@@ -1070,28 +1115,89 @@ class Game {
       justPlaced.push({color: T_WHITE, x: wXY.x, y: wXY.y});
     }
 
-    let mutualPoints = null;
-    if (justPlaced.length === 2) {
-      const black = justPlaced.find(p => p.color === T_BLACK);
-      const white = justPlaced.find(p => p.color === T_WHITE);
-      if (black && white) {
-        const bc = this.findChain(black.x, black.y);
-        const wc = this.findChain(white.x, white.y);
-        if (bc.length === 1 && wc.length === 1 &&
-            this.countLiberties(bc) === 0 &&
-            this.countLiberties(wc) === 0) {
-          this.board[black.y][black.x].type = T_NEUTRAL;
-          this.board[white.y][white.x].type = T_NEUTRAL;
-          mutualPoints = [{x: black.x, y: black.y}, {x: white.x, y: white.y}];
+    const totalCounts = { [T_BLACK]: 0, [T_WHITE]: 0 };
+    const placedByColor = {
+      [T_BLACK]: justPlaced.find(p => p.color === T_BLACK) || null,
+      [T_WHITE]: justPlaced.find(p => p.color === T_WHITE) || null
+    };
+
+    // Step A: Remove uncontestedly captured 0-liberty groups first (chains that did not
+    // actively deal a 0-liberty counter-blow with a stone placed on this turn), so
+    // normal eye captures, ko captures, and eye-clearing captures keep the capturing stone alive.
+    const initialZero = this.findZeroLibertyChains();
+    if (initialZero.length > 0) {
+      const zeroColorAt = new Map();
+      for (const item of initialZero) {
+        for (const pt of item.chain) zeroColorAt.set(`${pt.x},${pt.y}`, item.color);
+      }
+
+      const stepARemove = [];
+      for (const item of initialZero) {
+        const myPlaced = placedByColor[item.color];
+        const oppColor = item.color === T_BLACK ? T_WHITE : T_BLACK;
+        const containsMyPlaced = Boolean(
+          myPlaced && item.chain.some(pt => pt.x === myPlaced.x && pt.y === myPlaced.y)
+        );
+        let activelyCapturesZeroOpp = false;
+        if (containsMyPlaced) {
+          for (const n of this.neighbors(myPlaced.x, myPlaced.y)) {
+            if (zeroColorAt.get(`${n.x},${n.y}`) === oppColor) {
+              activelyCapturesZeroOpp = true;
+              break;
+            }
+          }
         }
+        if (!activelyCapturesZeroOpp) {
+          stepARemove.push(item);
+        }
+      }
+
+      for (const { color, chain } of stepARemove) {
+        for (const { x, y } of chain) {
+          this.board[y][x].type = T_EMPTY;
+          this.board[y][x].strikes = 0;
+        }
+        totalCounts[color] += chain.length;
       }
     }
 
-    const captured = this.removeZeroLibertyChains();
-    for (const cap of captured) {
-      if (cap.color === T_BLACK) this.captures.white += cap.count;
-      else this.captures.black += cap.count;
+    // Step B: Re-check any chains that STILL have 0 liberties after Step A captures
+    let mutualPoints = null;
+    const bPlaced = placedByColor[T_BLACK];
+    const wPlaced = placedByColor[T_WHITE];
+    if (bPlaced && wPlaced &&
+        this.board[bPlaced.y][bPlaced.x].type === T_BLACK &&
+        this.board[wPlaced.y][wPlaced.x].type === T_WHITE) {
+      const bc = this.findChain(bPlaced.x, bPlaced.y);
+      const wc = this.findChain(wPlaced.x, wPlaced.y);
+      if (bc.length === 1 && wc.length === 1 &&
+          this.countLiberties(bc) === 0 &&
+          this.countLiberties(wc) === 0) {
+        this.board[bPlaced.y][bPlaced.x].type = T_NEUTRAL;
+        this.board[wPlaced.y][wPlaced.x].type = T_NEUTRAL;
+        mutualPoints = [{ x: bPlaced.x, y: bPlaced.y }, { x: wPlaced.x, y: wPlaced.y }];
+      }
     }
+
+    const remainingZero = this.findZeroLibertyChains();
+    for (const { color, chain } of remainingZero) {
+      for (const { x, y } of chain) {
+        this.board[y][x].type = T_EMPTY;
+        this.board[y][x].strikes = 0;
+      }
+      totalCounts[color] += chain.length;
+    }
+
+    const captured = [];
+    if (totalCounts[T_BLACK] > 0) {
+      this.captures.white += totalCounts[T_BLACK];
+      captured.push({ color: T_BLACK, count: totalCounts[T_BLACK] });
+    }
+    if (totalCounts[T_WHITE] > 0) {
+      this.captures.black += totalCounts[T_WHITE];
+      captured.push({ color: T_WHITE, count: totalCounts[T_WHITE] });
+    }
+
     if (mutualPoints) {
       return {
         type: 'mutual-suicide',
@@ -1103,7 +1209,7 @@ class Game {
     return { type: 'normal', justPlaced, captured, bMove, wMove };
   }
 
-  removeZeroLibertyChains() {
+  findZeroLibertyChains() {
     const toRemove = [];
     const visited = new Set();
     for (let y = 0; y < this.size; y++) {
@@ -1116,18 +1222,7 @@ class Game {
         if (this.countLiberties(chain) === 0) toRemove.push({color: t, chain});
       }
     }
-    const counts = { [T_BLACK]: 0, [T_WHITE]: 0 };
-    for (const {color, chain} of toRemove) {
-      for (const {x, y} of chain) {
-        this.board[y][x].type = T_EMPTY;
-        this.board[y][x].strikes = 0;
-      }
-      counts[color] += chain.length;
-    }
-    const captured = [];
-    if (counts[T_BLACK] > 0) captured.push({color: T_BLACK, count: counts[T_BLACK]});
-    if (counts[T_WHITE] > 0) captured.push({color: T_WHITE, count: counts[T_WHITE]});
-    return captured;
+    return toRemove;
   }
 
   score() {
@@ -1198,7 +1293,7 @@ function chooseBotMove(game, botColor, lastHumanWasPass) {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const p = game.board[y][x];
-      if (!isPlayable(p)) continue;
+      if (!isPlayable(p) || game.isSelfCapture(botColor, x, y)) continue;
 
       const neighbors = game.neighbors(x, y);
       // Avoid filling own true single-point eye
@@ -1580,6 +1675,12 @@ function renderBoardCore(c, width, size, board, padding, pixels, cell) {
   }
 }
 
+function getActivePickingColor() {
+  if (ui.mode === 'online') return ui.online.myColor;
+  if (ui.mode === 'bot') return ui.botHumanColor;
+  return ui.phase === 'white-pick' ? T_WHITE : T_BLACK;
+}
+
 function canCurrentlyPickPoint() {
   if (!ui.game || ui.game.gameOver) return false;
   if (ui.mode === 'hotseat') {
@@ -1680,10 +1781,24 @@ function drawBoard() {
   if (ui.hoveredPoint && canCurrentlyPickPoint()) {
     const {x, y} = ui.hoveredPoint;
     if (isPlayable(ui.game.board[y][x])) {
-      ctx.fillStyle = 'rgba(0,150,80,0.22)';
-      ctx.beginPath();
-      ctx.arc(boardPadding + x * cellSize, boardPadding + y * cellSize, r, 0, Math.PI * 2);
-      ctx.fill();
+      const cx = boardPadding + x * cellSize;
+      const cy = boardPadding + y * cellSize;
+      if (ui.game.isSelfCapture(getActivePickingColor(), x, y)) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(198, 40, 40, 0.18)';
+        ctx.strokeStyle = 'rgba(198, 40, 40, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.82, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = 'rgba(0,150,80,0.22)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 }
@@ -1750,6 +1865,10 @@ function handleClick(clientX, clientY) {
     showToast(p.type === T_COLLISION
       ? 'That collision is closed — propose freeing it below.'
       : 'That point is not playable.');
+    return;
+  }
+  if (ui.game.isSelfCapture(getActivePickingColor(), coords.x, coords.y)) {
+    showToast('Illegal move — self-capture (filling your group’s final liberty) is not allowed.');
     return;
   }
   ui.previewPoint = coords;
@@ -3748,7 +3867,7 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '12-online',
+    version: '14-online',
     mode: ui.mode,
     boardSize: ui.game.size,
     date: new Date().toISOString(),
