@@ -1620,11 +1620,70 @@ function recordAndAdvanceTurn(bMove, wMove) {
 // ============================================================================
 // ONLINE MULTIPLAYER ENGINE (PeerJS P2P + Firebase HTTPS Relay + 2-Seat Test)
 // ============================================================================
-function teardownOnlineSession(silent) {
+function clearRoomQueryParam() {
+  try {
+    const u = new URL(window.location.href);
+    if (u.searchParams.has('room')) {
+      u.searchParams.delete('room');
+      window.history.replaceState({}, '', u.pathname + u.search + u.hash);
+    }
+  } catch (e) { /* ignore sandboxed history */ }
+}
+
+function resetBoardStateClean() {
+  const sizeEl = document.getElementById('size-select');
+  const size = (sizeEl && parseInt(sizeEl.value, 10)) || (ui.game ? ui.game.size : 9);
+  ui.game = new Game(size);
+  ui.blackMove = null;
+  ui.whiteMove = null;
+  ui.previewPoint = null;
+  ui.hoveredPoint = null;
+  ui.lastResult = null;
+  ui.history = [];
+  resetTurnCommits();
+  layoutCanvas();
+  ui.turnStartSnapshot = snapshotGame(ui.game);
+}
+
+function teardownOnlineSession(silent, notifyRemote) {
+  const shouldNotify = notifyRemote !== undefined ? notifyRemote : !silent;
+  const wasActive = ui.online.active;
+  const prevTransport = ui.online.transport;
+  const prevCode = ui.online.roomCode;
+  const wasHost = ui.online.isHost;
+  const wasConnected = ui.online.connected;
+  const myCol = ui.online.myColor;
+  const prevProp = ui.online.proposal;
+
   if (ui.online.pollTimer) {
     clearInterval(ui.online.pollTimer);
     ui.online.pollTimer = null;
   }
+
+  if (wasActive && shouldNotify) {
+    if (prevTransport === 'peerjs' && ui.online.conn && ui.online.conn.open) {
+      try { ui.online.conn.send({ type: 'leave', isHost: wasHost }); } catch (e) {}
+    } else if (prevTransport === 'firebase' && prevCode) {
+      const fbUrl = getFirebaseUrl();
+      if (fbUrl) {
+        const roomUrl = `${fbUrl}/tongbu_rooms/${prevCode}`;
+        if (wasHost) {
+          if (!wasConnected) {
+            fbRequest(`${roomUrl}.json`, 'DELETE');
+          } else {
+            fbRequest(`${roomUrl}/meta.json`, 'PATCH', { hostLeft: true, updatedAt: Date.now() });
+          }
+        } else {
+          fbRequest(`${roomUrl}/guest.json`, 'DELETE');
+          fbRequest(`${roomUrl}/seats/${myCol}.json`, 'DELETE');
+          if (prevProp && prevProp.fromColor === myCol) {
+            fbRequest(`${roomUrl}/proposal.json`, 'DELETE');
+          }
+        }
+      }
+    }
+  }
+
   if (ui.online.conn) {
     try { ui.online.conn.close(); } catch (e) {}
     ui.online.conn = null;
@@ -1633,14 +1692,21 @@ function teardownOnlineSession(silent) {
     try { ui.online.peer.destroy(); } catch (e) {}
     ui.online.peer = null;
   }
-  const wasActive = ui.online.active;
+
   ui.online.active = false;
   ui.online.transport = 'none';
   ui.online.roomCode = '';
   ui.online.connected = false;
   ui.online.proposal = null;
   ui.online.stateSeq = 0;
-  resetTurnCommits();
+
+  if (wasActive) {
+    clearRoomQueryParam();
+    resetBoardStateClean();
+  } else {
+    resetTurnCommits();
+  }
+
   if (wasActive && !silent) showToast('Left online room.');
   updateUI();
   drawBoard();
@@ -1804,10 +1870,18 @@ function bindPeerConnection(conn) {
 
   conn.on('close', () => {
     if (!ui.online.active) return;
+    if (!ui.online.isHost) {
+      teardownOnlineSession(true, false);
+      showToast('Host left the room.');
+      return;
+    }
     ui.online.connected = false;
-    ui.online.statusText = ui.online.isHost ? 'Opponent disconnected — waiting…' : 'Host disconnected';
-    showToast('Connection closed.');
+    ui.online.proposal = null;
+    resetTurnCommits();
+    ui.online.statusText = 'Opponent left — waiting…';
+    showToast('Opponent left the room.');
     updateUI();
+    drawBoard();
   });
 }
 
@@ -1832,6 +1906,25 @@ function sendNetMessage(msg) {
 
 function handlePeerMessage(msg) {
   switch (msg.type) {
+    case 'leave':
+      if (!ui.online.isHost || msg.isHost) {
+        teardownOnlineSession(true, false);
+        showToast('Host left the room.');
+      } else {
+        if (ui.online.conn) {
+          try { ui.online.conn.close(); } catch (e) {}
+          ui.online.conn = null;
+        }
+        ui.online.connected = false;
+        ui.online.proposal = null;
+        resetTurnCommits();
+        ui.online.statusText = 'Opponent left — waiting…';
+        showToast('Opponent left the room.');
+        updateUI();
+        drawBoard();
+      }
+      break;
+
     case 'room-full':
       showToast('That room already has two players.');
       teardownOnlineSession(true);
@@ -2016,6 +2109,11 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
       return;
     }
     const meta = r.data.meta;
+    if (meta.hostLeft) {
+      showToast(`Room ${code} was closed by the host.`);
+      teardownOnlineSession(true, false);
+      return;
+    }
     // Allow reconnecting as host or guest if clientId matches
     if (meta.hostId === clientId) {
       ui.online.isHost = true;
@@ -2096,7 +2194,14 @@ async function pollFirebaseRoom(fbUrl, code) {
   fbBusy = true;
   try {
     const r = await fbRequest(`${fbUrl}/tongbu_rooms/${code}.json`, 'GET');
-    if (!r.ok || !r.data || !r.data.meta) return;
+    if (!r.ok) return;
+    if (!r.data || !r.data.meta || r.data.meta.hostLeft) {
+      if (!ui.online.isHost) {
+        teardownOnlineSession(true, false);
+        showToast('Host left the room.');
+      }
+      return;
+    }
     const { meta, guest, seats, proposal } = r.data;
 
     const nowConnected = Boolean(guest && guest.clientId);
@@ -2106,6 +2211,13 @@ async function pollFirebaseRoom(fbUrl, code) {
       sfx.play('lock');
       showToast('Opponent connected!');
     } else if (!nowConnected && ui.online.isHost) {
+      if (ui.online.connected) {
+        ui.online.proposal = null;
+        resetTurnCommits();
+        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/seats.json`, 'DELETE');
+        await fbRequest(`${fbUrl}/tongbu_rooms/${code}/proposal.json`, 'DELETE');
+        showToast('Opponent left the room.');
+      }
       ui.online.connected = false;
       ui.online.statusText = 'Waiting for opponent (Cloud)…';
     }
@@ -3294,7 +3406,8 @@ document.getElementById('pass-continue-btn').addEventListener('click', () => set
 document.getElementById('new-game-btn').addEventListener('click', () => {
   if (ui.mode === 'online') {
     if (!ui.online.active) {
-      startOnlineRoom(true);
+      startFreshLocalOrBotGame();
+      showToast('Board reset — click "Create online room" to host a match.');
       return;
     }
     if (ui.online.connected) {
