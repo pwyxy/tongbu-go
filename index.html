@@ -5,7 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v14)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v16)
+  v16 updates:
+  • Updated closed-collision chip button label (and matching prompts/toasts)
+    from "Negotiate" to "Reopen".
+  v15 updates:
+  • Switched closed-collision chip button from ambiguous "Free" to "Negotiate"
+    and updated proposal/toast wording to "reopen" (removing directional "below"
+    from the closed-collision toast).
+  • Fixed Mobile Google Chrome layout smushing via text-size-adjust lock,
+    normalized custom <select> styling, a 3-column mode bar, a uniform 4x2
+    mobile toolbar grid, edge-aligned mobile board sizing, and compact chips.
   v14 updates:
   • Fixed two-step capture precedence so uncontestedly captured 0-liberty groups
     are removed BEFORE evaluating newly played capturing stones (preserving
@@ -51,11 +61,16 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
   html, body {
     margin: 0; padding: 0;
     background: var(--bg); color: var(--ink);
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     line-height: 1.5;
+    overflow-x: hidden;
   }
   body {
     min-height: 100vh;
@@ -90,11 +105,23 @@
     padding: 6px 11px; font-size: 13.5px;
   }
   button, select, input[type="text"], input[type="url"] {
-    font: inherit; padding: 8px 13px; border-radius: 8px;
+    font: inherit; margin: 0; line-height: 1.25;
+    padding: 8px 13px; border-radius: 8px;
     border: 1px solid var(--line); background: var(--paper); color: var(--ink);
     transition: background 0.15s, border-color 0.15s;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
   button, select { cursor: pointer; }
+  select {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 28px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235a3d1e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 12px 12px;
+  }
   button:hover:not(:disabled) { background: #f0ece1; }
   button:disabled { opacity: 0.42; cursor: not-allowed; }
   button.primary { background: var(--accent-dark); color: #fff; border-color: var(--accent-dark); }
@@ -283,11 +310,12 @@
   .chip {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 4px 10px; border-radius: 20px; font-size: 13px; border: 1px solid;
+    white-space: nowrap;
   }
   .chip.open { background: #fff4d9; color: var(--warn); border-color: #e8d49a; }
   .chip.closed { background: #fbd9d9; color: var(--bad); border-color: #f0b0b0; }
   .chip button {
-    padding: 2px 8px; font-size: 12px; border-radius: 12px;
+    padding: 3px 9px; font-size: 12px; font-weight: 600; border-radius: 12px;
     background: #fff; border-color: currentColor; color: inherit;
   }
 
@@ -352,10 +380,12 @@
   }
 
   .toast {
-    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-    background: #2b2620; color: #fff; padding: 10px 20px; border-radius: 8px;
+    position: fixed; bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    left: 50%; transform: translateX(-50%);
+    background: #2b2620; color: #fff; padding: 10px 18px; border-radius: 10px;
     font-size: 14px; opacity: 0; transition: opacity 0.25s;
-    pointer-events: none; z-index: 200; max-width: 90vw; text-align: center;
+    pointer-events: none; z-index: 200; max-width: min(92vw, 440px); text-align: center;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.25);
   }
   .toast.show { opacity: 1; }
 
@@ -423,10 +453,93 @@
   .field-hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
   @media (max-width: 600px) {
-    h1 { font-size: 21px; }
-    .lobby-grid { grid-template-columns: 1fr; }
+    body {
+      padding: 10px 10px calc(26px + env(safe-area-inset-bottom, 0px));
+    }
+    header { margin-bottom: 8px; }
+    h1 { font-size: 20px; }
+    .subtitle { font-size: 12px; }
+
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      width: 100%;
+      max-width: 620px;
+      gap: 3px;
+      padding: 3px;
+      margin-bottom: 8px;
+    }
+    .mode-tab {
+      padding: 7px 4px;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+    }
+
+    .top-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      width: 100%;
+      max-width: 620px;
+      gap: 5px;
+      margin-bottom: 10px;
+    }
+    .top-bar button, .top-bar select {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 4px;
+      font-size: 12px;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .top-bar select {
+      display: block;
+      padding-left: 6px;
+      padding-right: 18px;
+      background-position: right 5px center;
+      background-size: 10px 10px;
+    }
+
+    .game-area { gap: 8px; }
+    .online-panel { padding: 11px 12px; }
+    .lobby-grid { grid-template-columns: 1fr; gap: 10px; }
+    .lobby-box { padding: 10px 11px; }
+    #join-code-input, #firebase-url-input, #host-color-select { font-size: 16px; }
+    .lobby-footer { flex-direction: column; align-items: stretch; text-align: center; }
+    .lobby-footer button { width: 100%; padding: 8px 10px; }
+
+    .room-bar { flex-direction: column; align-items: stretch; gap: 8px; }
+    .room-badges { justify-content: center; }
+    .room-actions { width: 100%; justify-content: center; }
+    .room-actions button { flex: 1 1 auto; text-align: center; padding: 7px 8px; }
+
+    .board-wrap { max-width: 100%; }
+    .status { font-size: 13.5px; padding: 10px 12px; min-height: 48px; }
+    .commit-pill { padding: 6px 8px; font-size: 12px; }
+
+    .info-card { padding: 8px 10px; }
     .info-card .value { font-size: 17px; }
-    .status { font-size: 14px; }
+
+    .collision-list { gap: 5px; }
+    .chip { padding: 4px 8px; font-size: 12px; gap: 5px; }
+    .chip button { padding: 3px 8px; font-size: 11.5px; }
+
+    .action-row { gap: 7px; }
+    .action-row button {
+      min-height: 40px;
+      padding: 9px 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+      flex: 1 1 auto;
+    }
+
+    .legend { gap: 8px 12px; font-size: 11.5px; }
+    .modal { padding: 18px 16px; }
     .history-layout { flex-direction: column; align-items: center; }
     .history-list { width: 100%; max-height: 240px; }
     #history-canvas { width: 200px; height: 200px; }
@@ -609,7 +722,7 @@
       <li>If any chains <em>still</em> have zero liberties after uncontested captures are cleared: two newly placed isolated single stones both still at zero liberties become permanent <strong>neutrals</strong> (walls, score 0), and any other remaining zero-liberty chains are captured simultaneously.</li>
     </ol>
     <h3>Negotiation</h3>
-    <p>Before moves resolve on any turn with collisions on the board, either player may propose freeing a closed collision. If both agree, it becomes an empty point again with no turn cost.</p>
+    <p>Before moves resolve on any turn with collisions on the board, either player may tap <strong>Reopen</strong> on a closed collision to propose reopening it. If both agree, it becomes an empty playable point again with no turn cost.</p>
     <h3>Online Commit–Reveal Fairness</h3>
     <p>When you lock in a move online, your browser sends only a cryptographic <code>SHA-256</code> commitment hash. Move coordinates are revealed only after both players have locked in, so neither side can inspect network traffic to peek early.</p>
     <h3>Scoring (area)</h3>
@@ -1862,8 +1975,9 @@ function handleClick(clientX, clientY) {
 
   const p = ui.game.board[coords.y][coords.x];
   if (!isPlayable(p)) {
+    const cName = coordName(coords.x, coords.y);
     showToast(p.type === T_COLLISION
-      ? 'That collision is closed — propose freeing it below.'
+      ? `${cName} is a closed collision — tap Reopen on ${cName} to propose reopening it.`
       : 'That point is not playable.');
     return;
   }
@@ -2909,7 +3023,7 @@ function applyAcceptedProposal(prop) {
       ui.turnStartSnapshot = snapshotGame(ui.game);
       // Undo any locked-in move for this turn so both players can pick freely (including the newly freed spot)
       resetTurnCommits();
-      showToast(`Freed ${cName}! Locked moves were undone — you may now pick ${cName} or any other spot.`);
+      showToast(`Reopened ${cName}! Locked moves were undone — you may now pick ${cName} or any other spot.`);
     }
   } else if (prop.kind === 'undo') {
     if (ui.history.length > 0) {
@@ -3052,8 +3166,7 @@ function renderCollisionChips(collisionPanel, allowProposal) {
     } else {
       chip.className = 'chip closed';
       if (allowProposal) {
-        const label = ui.mode === 'online' ? 'Propose free' : 'Free';
-        chip.innerHTML = `${coordName(c.x, c.y)} · closed <button type="button">${label}</button>`;
+        chip.innerHTML = `${coordName(c.x, c.y)} · closed <button type="button">Reopen</button>`;
         chip.querySelector('button').addEventListener('click', () => freeCollision(c.x, c.y));
       } else {
         chip.textContent = `${coordName(c.x, c.y)} · closed`;
@@ -3178,7 +3291,7 @@ function updateUI() {
       if (!isIncoming) {
         document.title = BASE_DOC_TITLE;
         let desc = '';
-        if (p.kind === 'free-collision') desc = `freeing closed collision at <strong>${coordName(p.x, p.y)}</strong> (if agreed, locked moves for Turn ${game.turn} unlock so both players can pick freely)`;
+        if (p.kind === 'free-collision') desc = `reopening closed collision at <strong>${coordName(p.x, p.y)}</strong> (if agreed, locked moves for Turn ${game.turn} unlock so both players can pick another spot)`;
         else if (p.kind === 'undo') desc = `undoing the last turn`;
         else if (p.kind === 'rematch') desc = `starting a new ${p.size || game.size}×${p.size || game.size} game`;
         pText.innerHTML = `Waiting for opponent to respond to ${desc}…`;
@@ -3210,17 +3323,17 @@ function updateUI() {
 
         if (p.kind === 'free-collision') {
           const cName = coordName(p.x, p.y);
-          headlineHtml = `${who} proposes freeing the closed collision at <span style="color:#c62828">${cName}</span>`;
+          headlineHtml = `${who} proposes reopening the closed collision at <span style="color:#c62828">${cName}</span>`;
           if (myLockedNow) {
             const mySec = ui.online.localSecrets[ui.online.myColor];
             const myPick = (mySec && mySec.turn === game.turn)
               ? (mySec.move.type === 'pass' ? 'Pass' : coordName(mySec.move.x, mySec.move.y))
               : 'a move';
-            noteHtml = `<div class="proposal-note"><strong>Your locked move (${myPick}) will be undone:</strong> Agreeing opens <strong>${cName}</strong> with no turn cost and unlocks your pick for Turn ${game.turn}, giving you the chance to lock in a different spot — including <strong>${cName}</strong>.</div>`;
-            yesLabel = `✓ Agree & Undo My Move (Free ${cName})`;
+            noteHtml = `<div class="proposal-note"><strong>Your locked move (${myPick}) will be undone:</strong> Agreeing reopens <strong>${cName}</strong> with no turn cost and unlocks your pick for Turn ${game.turn}, giving you the chance to lock in a different spot — including <strong>${cName}</strong>.</div>`;
+            yesLabel = `✓ Agree & Undo My Move (Reopen ${cName})`;
           } else {
-            noteHtml = `<div class="proposal-note"><strong>Choose freely after agreeing:</strong> Agreeing opens <strong>${cName}</strong> right away with no turn cost (and undoes any locked move on Turn ${game.turn}), giving you the chance to lock in <strong>${cName}</strong> or any other spot.</div>`;
-            yesLabel = `✓ Agree & Free ${cName}`;
+            noteHtml = `<div class="proposal-note"><strong>Choose any spot after agreeing:</strong> Agreeing reopens <strong>${cName}</strong> right away with no turn cost (and undoes any locked move on Turn ${game.turn}), giving you the chance to lock in <strong>${cName}</strong> or any other spot.</div>`;
+            yesLabel = `✓ Agree & Reopen ${cName}`;
           }
         } else if (p.kind === 'undo') {
           headlineHtml = `${who} requests to undo the last resolved turn`;
@@ -3354,7 +3467,7 @@ function updateUI() {
       if (collisions.length === 0) { setPhase('black-pick'); return; }
       const hint = closedColl.length === 0
         ? 'Only open collisions on the board — they resolve by play.'
-        : 'Either player may propose freeing a closed collision (both must agree).';
+        : 'Either player may tap Reopen on a closed collision to reopen it (both must agree).';
       status.innerHTML = `<div><strong>Turn ${game.turn} — Negotiation.</strong> ${hint}</div>`;
       renderCollisionChips(collisionPanel, true);
       addActionButton('Ready to play', 'primary', () => setPhase('black-pick'));
@@ -3474,7 +3587,7 @@ function freeCollision(x, y) {
       else if (n.point.type === ui.botHumanColor) humAdj++;
     }
     if (humAdj > botAdj + 1 && Math.random() < 0.65) {
-      showToast(`Bot declined freeing ${coordName(x, y)}.`);
+      showToast(`Bot declined reopening ${coordName(x, y)}.`);
       return;
     }
     const p = ui.game.board[y][x];
@@ -3484,14 +3597,14 @@ function freeCollision(x, y) {
       ui.turnStartSnapshot = snapshotGame(ui.game);
       drawBoard();
       updateUI();
-      showToast(`Bot agreed — freed ${coordName(x, y)}.`);
+      showToast(`Bot agreed — reopened ${coordName(x, y)}.`);
     }
     return;
   }
   askConfirm(
-    `Free ${coordName(x, y)}?`,
-    `Free the closed collision at ${coordName(x, y)}? Both players must agree.`,
-    'Free',
+    `Reopen ${coordName(x, y)}?`,
+    `Reopen the closed collision at ${coordName(x, y)}? Both players must agree.`,
+    'Reopen',
     () => {
       const p = ui.game.board[y][x];
       if (p.type === T_COLLISION && p.strikes === 2) {
@@ -3499,7 +3612,7 @@ function freeCollision(x, y) {
         p.strikes = 0;
         drawBoard();
         updateUI();
-        showToast(`Freed ${coordName(x, y)}.`);
+        showToast(`Reopened ${coordName(x, y)}.`);
       }
     }
   );
@@ -3518,7 +3631,7 @@ function resultMessage(r) {
     case 'collision-open':
       return `<strong>Collision!</strong> Both chose ${coordName(r.x, r.y)}. It is now an <em>open collision</em> — playable, still a liberty.`;
     case 'collision-closed':
-      return `<strong>Closed collision.</strong> Both chose ${coordName(r.x, r.y)} again. It is now <em>closed</em> — still a liberty, not playable unless freed by agreement.`;
+      return `<strong>Closed collision.</strong> Both chose ${coordName(r.x, r.y)} again. It is now <em>closed</em> — still a liberty, not playable unless reopened by agreement.`;
     case 'mutual-suicide': {
       let msg = `<strong>Mutual suicide.</strong> Both stones had no liberties, so they became <em>neutrals</em> at ${r.points.map(p => coordName(p.x, p.y)).join(' and ')}.`;
       if (r.captured && r.captured.length > 0) {
@@ -3867,7 +3980,7 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '14-online',
+    version: '16-online',
     mode: ui.mode,
     boardSize: ui.game.size,
     date: new Date().toISOString(),
