@@ -5,7 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v17)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v18)
+  v18 updates:
+  • Upgraded Practice Bot AI into a Simultaneous-Move Matrix Read-Ahead engine:
+    models the opponent's likely simultaneous moves via softmax counterfactual
+    payoffs (74% expected value + 26% worst-case safety), understands sealed
+    territories and eye preservation, reads vital eye-splitting and nakade
+    points (做眼 / 点眼), avoids empty triangles and doomed self-atari, uses
+    Tongbu Go open/closed collision immortality tactics (? → X), passes cleanly
+    in finished endgames, and evaluates Reopen negotiation proposals by actual
+    board value and group safety.
+  • Added a 3-level Bot Strength selector (Strong ★, Tactical, Casual) in
+    Practice vs. Bot mode, defaulting to Strong ★.
   v17 updates:
   • Fixed Area Scoring (数子法) & dead-stone removal: simultaneous double-pass
     now enters an interactive Confirm Dead Stones phase pre-populated by
@@ -146,6 +157,7 @@
   button.danger { color: var(--bad); border-color: #e0a0a0; }
   button.danger:hover:not(:disabled) { background: var(--bad-bg); }
   button.subtle { padding: 5px 10px; font-size: 12.5px; }
+  select.subtle-select { padding: 5px 26px 5px 10px; font-size: 12.5px; }
   button.subtle.active-toggle {
     background: var(--accent-soft); border-color: var(--accent);
     color: var(--accent-dark); font-weight: 600;
@@ -532,14 +544,15 @@
     .online-panel { padding: 11px 12px; }
     .lobby-grid { grid-template-columns: 1fr; gap: 10px; }
     .lobby-box { padding: 10px 11px; }
-    #join-code-input, #firebase-url-input, #host-color-select { font-size: 16px; }
+    #join-code-input, #firebase-url-input, #host-color-select, #bot-level-select { font-size: 16px; }
     .lobby-footer { flex-direction: column; align-items: stretch; text-align: center; }
     .lobby-footer button { width: 100%; padding: 8px 10px; }
 
     .room-bar { flex-direction: column; align-items: stretch; gap: 8px; }
     .room-badges { justify-content: center; }
     .room-actions { width: 100%; justify-content: center; }
-    .room-actions button { flex: 1 1 auto; text-align: center; padding: 7px 8px; }
+    .room-actions button, .room-actions select { flex: 1 1 auto; text-align: center; padding: 7px 8px; }
+    .room-actions select { text-align: left; padding-right: 24px; }
 
     .board-wrap { max-width: 100%; }
     .status { font-size: 13.5px; padding: 10px 12px; min-height: 48px; }
@@ -652,14 +665,19 @@
     </div>
   </div>
 
-  <!-- Bot color bar -->
+  <!-- Bot color & difficulty bar -->
   <div id="bot-panel" class="online-panel" hidden>
     <div class="room-bar">
       <div class="room-badges">
-        <span class="badge live">🤖 Tactical Tongbu Bot</span>
+        <span class="badge live" id="bot-title-badge">🤖 Strong Bot (Read-Ahead)</span>
         <span class="badge" id="bot-seat-badge">You play Black ●</span>
       </div>
       <div class="room-actions">
+        <select id="bot-level-select" class="subtle-select" aria-label="Practice bot strength">
+          <option value="strong" selected>Strength: Strong ★</option>
+          <option value="tactical">Strength: Tactical</option>
+          <option value="casual">Strength: Casual</option>
+        </select>
         <button id="bot-swap-btn" class="subtle" type="button">Swap Black / White</button>
       </div>
     </div>
@@ -1729,92 +1747,532 @@ function autoDetectDeadStones(game) {
   return Array.from(deadSet).sort();
 }
 
-// ===== Tactical Tongbu Go Bot =====
-function chooseBotMove(game, botColor, lastHumanWasPass) {
-  const oppColor = botColor === T_BLACK ? T_WHITE : T_BLACK;
+// ===== Simultaneous-Move Matrix Read-Ahead Tongbu Go Bot (v18) =====
+function analyzeBoardForBot(game) {
   const size = game.size;
+  const board = game.board;
+  const chainIdAt = Array.from({ length: size }, () => Array(size).fill(-1));
+  const chains = [];
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = board[y][x].type;
+      if ((t !== T_BLACK && t !== T_WHITE) || chainIdAt[y][x] !== -1) continue;
+      const id = chains.length;
+      const stones = [];
+      const libs = new Set();
+      const adjOppIds = new Set();
+      let touchesClosed = false;
+      let touchesOpen = false;
+      const q = [{ x, y }];
+      chainIdAt[y][x] = id;
+      while (q.length) {
+        const cur = q.shift();
+        stones.push(cur);
+        for (const n of game.neighbors(cur.x, cur.y)) {
+          const nt = n.point.type;
+          if (nt === t && chainIdAt[n.y][n.x] === -1) {
+            chainIdAt[n.y][n.x] = id;
+            q.push({ x: n.x, y: n.y });
+          } else if (nt === T_EMPTY || nt === T_COLLISION) {
+            libs.add(`${n.x},${n.y}`);
+            if (nt === T_COLLISION) {
+              if (n.point.strikes === 2) touchesClosed = true;
+              else touchesOpen = true;
+            }
+          }
+        }
+      }
+      chains.push({
+        id, color: t, stones, libs, adjOppIds,
+        touchesClosed, touchesOpen, eyeRegions: [], maxEyeSize: 0, touchesUnsealed: false
+      });
+    }
+  }
+
+  for (const ch of chains) {
+    const opp = ch.color === T_BLACK ? T_WHITE : T_BLACK;
+    for (const st of ch.stones) {
+      for (const n of game.neighbors(st.x, st.y)) {
+        if (n.point.type === opp) ch.adjOppIds.add(chainIdAt[n.y][n.x]);
+      }
+    }
+  }
+
+  // Manhattan influence field weighted by chain liberty health (+Black, -White)
+  const inf = Array.from({ length: size }, () => Array(size).fill(0));
+  const radius = size <= 9 ? 4 : 5;
+  for (const ch of chains) {
+    const health = ch.touchesClosed ? 1.15 : (ch.libs.size === 1 ? 0.25 : ch.libs.size === 2 ? 0.72 : 1.0);
+    const sign = (ch.color === T_BLACK ? 1 : -1) * health;
+    for (const st of ch.stones) {
+      const minX = Math.max(0, st.x - radius), maxX = Math.min(size - 1, st.x + radius);
+      const minY = Math.max(0, st.y - radius), maxY = Math.min(size - 1, st.y + radius);
+      for (let ny = minY; ny <= maxY; ny++) {
+        for (let nx = minX; nx <= maxX; nx++) {
+          const d = Math.abs(nx - st.x) + Math.abs(ny - st.y);
+          if (d <= radius) inf[ny][nx] += sign * (radius + 1 - d);
+        }
+      }
+    }
+  }
+
+  // Contiguous {T_EMPTY ∪ T_COLLISION} open regions for eye counting & sealed territory
+  const visited = Array.from({ length: size }, () => Array(size).fill(false));
+  const regionIdAt = Array.from({ length: size }, () => Array(size).fill(-1));
+  const regions = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (visited[y][x]) continue;
+      const t = board[y][x].type;
+      if (t !== T_EMPTY && t !== T_COLLISION) continue;
+      const rid = regions.length;
+      const pts = [];
+      let emptyCount = 0;
+      const borders = new Set();
+      const borderChains = new Set();
+      const q = [{ x, y }];
+      visited[y][x] = true;
+      while (q.length) {
+        const cur = q.shift();
+        pts.push(cur);
+        regionIdAt[cur.y][cur.x] = rid;
+        if (board[cur.y][cur.x].type === T_EMPTY) emptyCount++;
+        for (const n of game.neighbors(cur.x, cur.y)) {
+          const nt = n.point.type;
+          if (nt === T_EMPTY || nt === T_COLLISION) {
+            if (!visited[n.y][n.x]) {
+              visited[n.y][n.x] = true;
+              q.push({ x: n.x, y: n.y });
+            }
+          } else if (nt === T_BLACK || nt === T_WHITE) {
+            borders.add(nt);
+            borderChains.add(chainIdAt[n.y][n.x]);
+          }
+        }
+      }
+      const owner = borders.size === 1 ? (borders.has(T_BLACK) ? T_BLACK : T_WHITE) : null;
+      const regObj = { id: rid, pts, emptyCount, owner, borders, borderChains };
+      regions.push(regObj);
+      if (owner && pts.length <= Math.floor(size * size * 0.35)) {
+        for (const cid of borderChains) {
+          chains[cid].eyeRegions.push(rid);
+          if (pts.length > chains[cid].maxEyeSize) chains[cid].maxEyeSize = pts.length;
+        }
+      } else if (pts.length >= 6) {
+        for (const cid of borderChains) chains[cid].touchesUnsealed = true;
+      }
+    }
+  }
+
+  return { chainIdAt, chains, inf, regionIdAt, regions };
+}
+
+function evaluateBoardPosition(game, perspectiveColor, useExactDead) {
+  const signOf = (c) => (c === perspectiveColor ? 1 : -1);
+  const info = analyzeBoardForBot(game);
+  let scoreEstimate = 0;
+
+  if (useExactDead) {
+    const dead = autoDetectDeadStones(game);
+    const sc = game.score(dead);
+    const myArea = perspectiveColor === T_BLACK ? sc.black : sc.white;
+    const oppArea = perspectiveColor === T_BLACK ? sc.white : sc.black;
+    scoreEstimate += (myArea - oppArea) * 1.15;
+  }
+
+  let stoneTerritoryEst = 0;
+  for (const ch of info.chains) {
+    const sgn = signOf(ch.color);
+    const len = ch.stones.length;
+    if (ch.touchesClosed) {
+      stoneTerritoryEst += sgn * (len * 1.15 + 2.0);
+    } else if (ch.libs.size === 1) {
+      stoneTerritoryEst += sgn * (ch.touchesOpen ? 0 : (-len * 1.05 - 1.2));
+    } else if (!ch.touchesUnsealed && ch.eyeRegions.length < 2) {
+      if (ch.eyeRegions.length === 1 && ch.maxEyeSize >= 3) {
+        stoneTerritoryEst += sgn * (ch.touchesOpen ? len * 0.55 + 1.5 : 0.1 * len);
+      } else {
+        let isNakadeKiller = false;
+        if (len <= 2) {
+          for (const ocid of ch.adjOppIds) {
+            const och = info.chains[ocid];
+            if (!och.touchesClosed && !och.touchesUnsealed && och.eyeRegions.length === 0 && och.stones.length > len + 1) {
+              isNakadeKiller = true;
+            }
+          }
+        }
+        stoneTerritoryEst += sgn * (isNakadeKiller ? (len + 1.5) : (-len * 1.15 - 1.5));
+      }
+    } else if (ch.libs.size === 2 && ch.eyeRegions.length < 2) {
+      stoneTerritoryEst += sgn * (len * 0.78 - 0.65);
+    } else {
+      const twoEyeBonus = ch.eyeRegions.length >= 2 ? (1.8 + len * 0.18) : 0;
+      stoneTerritoryEst += sgn * (len + Math.min(3, ch.libs.size - 2) * 0.14 + twoEyeBonus);
+    }
+  }
+
+  for (const reg of info.regions) {
+    if (reg.owner && reg.pts.length <= Math.floor(game.size * game.size * 0.42)) {
+      let statusFactor = 1.0;
+      for (const cid of reg.borderChains) {
+        const bch = info.chains[cid];
+        if (!bch.touchesClosed) {
+          if (bch.libs.size === 1) statusFactor = Math.min(statusFactor, 0.0);
+          else if (!bch.touchesUnsealed && bch.eyeRegions.length < 2) {
+            statusFactor = Math.min(statusFactor, bch.maxEyeSize >= 3 ? 0.35 : -0.8);
+          }
+        }
+      }
+      stoneTerritoryEst += signOf(reg.owner) * reg.emptyCount * statusFactor;
+    } else {
+      for (const pt of reg.pts) {
+        if (game.board[pt.y][pt.x].type !== T_EMPTY) continue;
+        const v = info.inf[pt.y][pt.x] * (perspectiveColor === T_BLACK ? 1 : -1);
+        if (v > 1.5) stoneTerritoryEst += Math.min(0.85, (v - 1.0) * 0.14);
+        else if (v < -1.5) stoneTerritoryEst -= Math.min(0.85, (-v - 1.0) * 0.14);
+      }
+    }
+  }
+
+  const myCaps = perspectiveColor === T_BLACK ? game.captures.black : game.captures.white;
+  const oppCaps = perspectiveColor === T_BLACK ? game.captures.white : game.captures.black;
+  const capBonus = (myCaps - oppCaps) * 0.22;
+
+  return (useExactDead ? 0.55 * scoreEstimate + 0.45 * stoneTerritoryEst : stoneTerritoryEst) + capBonus;
+}
+
+function createsEmptyTriangle(game, color, x, y) {
+  for (const [dx, dy] of [[-1,-1],[1,-1],[-1,1],[1,1]]) {
+    if (x + dx < 0 || x + dx >= game.size || y + dy < 0 || y + dy >= game.size) continue;
+    const p1 = game.board[y][x + dx].type;
+    const p2 = game.board[y + dy][x].type;
+    const p3 = game.board[y + dy][x + dx].type;
+    const ownCnt = (p1 === color ? 1 : 0) + (p2 === color ? 1 : 0) + (p3 === color ? 1 : 0);
+    const emptyCnt = (p1 === T_EMPTY ? 1 : 0) + (p2 === T_EMPTY ? 1 : 0) + (p3 === T_EMPTY ? 1 : 0);
+    if (ownCnt === 2 && emptyCnt === 1) return true;
+  }
+  return false;
+}
+
+function rankCandidatesForSide(game, color, info, maxKeep) {
+  const oppColor = color === T_BLACK ? T_WHITE : T_BLACK;
+  const size = game.size;
+  const boardArea = size * size;
+  const sign = color === T_BLACK ? 1 : -1;
   const candidates = [];
+
+  let totalStones = 0;
+  for (const ch of info.chains) totalStones += ch.stones.length;
+  const isOpening = totalStones < Math.floor(boardArea * 0.14);
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const p = game.board[y][x];
-      if (!isPlayable(p) || game.isSelfCapture(botColor, x, y)) continue;
+      if (!isPlayable(p) || game.isSelfCapture(color, x, y)) continue;
 
+      const rid = info.regionIdAt[y][x];
+      const reg = rid >= 0 ? info.regions[rid] : null;
       const neighbors = game.neighbors(x, y);
-      // Avoid filling own true single-point eye
-      const allOwnAround = neighbors.length > 0 && neighbors.every(n => n.point.type === botColor);
-      if (allOwnAround) {
-        let minChainLibs = 99;
-        for (const n of neighbors) {
-          const ch = game.findChain(n.x, n.y);
-          minChainLibs = Math.min(minChainLibs, game.countLiberties(ch));
+
+      let eyeSplitBonus = 0;
+      let nakadeBonus = 0;
+
+      // Preserve sealed own territory & eyes, EXCEPT when splitting a single 3–6 pt eye to form 2 eyes
+      if (reg && reg.owner === color && reg.pts.length <= Math.floor(boardArea * 0.35)) {
+        let minBorderLibs = 99;
+        let endangeredOneEyeChain = null;
+        for (const cid of reg.borderChains) {
+          const ch = info.chains[cid];
+          const effL = ch.touchesClosed ? 99 : ch.libs.size;
+          if (effL < minBorderLibs) minBorderLibs = effL;
+          if (!ch.touchesClosed && !ch.touchesUnsealed && ch.eyeRegions.length < 2 && ch.libs.size <= reg.pts.length + 1) {
+            endangeredOneEyeChain = ch;
+          }
         }
-        if (minChainLibs >= 2) continue;
+        if (minBorderLibs >= 2) {
+          if (reg.pts.length <= 2) continue;
+          if (reg.pts.length <= 6 && endangeredOneEyeChain) {
+            const openAdj = neighbors.filter(n => n.point.type === T_EMPTY || n.point.type === T_COLLISION).length;
+            const ownAdj = neighbors.filter(n => n.point.type === color).length;
+            if (openAdj >= 2 && ownAdj >= 1) {
+              eyeSplitBonus = 34 + endangeredOneEyeChain.stones.length * 4.0;
+            } else {
+              continue;
+            }
+          } else if (reg.pts.length <= 14) {
+            continue;
+          }
+        }
       }
 
-      // Simulate bot move against a neutral pass by opponent to test tactical value
+      // Skip hopeless drops inside small sealed opponent territory, EXCEPT vital-point nakade (点眼)
+      if (reg && reg.owner === oppColor && reg.pts.length <= 6) {
+        let canAtariOrConnect = false;
+        for (const n of neighbors) {
+          if (n.point.type === color) canAtariOrConnect = true;
+          else if (n.point.type === oppColor) {
+            const oc = info.chains[info.chainIdAt[n.y][n.x]];
+            if (!oc.touchesClosed && oc.libs.size <= 2) canAtariOrConnect = true;
+          }
+        }
+        if (!canAtariOrConnect && reg.pts.length >= 3 && reg.pts.length <= 5) {
+          let targetOneEyeOpp = null;
+          for (const cid of reg.borderChains) {
+            const och = info.chains[cid];
+            if (!och.touchesClosed && !och.touchesUnsealed && och.eyeRegions.length === 1 && och.libs.size <= reg.pts.length + 1) {
+              targetOneEyeOpp = och;
+            }
+          }
+          const openAdj = neighbors.filter(n => n.point.type === T_EMPTY || n.point.type === T_COLLISION).length;
+          if (targetOneEyeOpp && openAdj >= 2) {
+            nakadeBonus = 32 + targetOneEyeOpp.stones.length * 4.0;
+          } else {
+            continue;
+          }
+        } else if (!canAtariOrConnect) {
+          continue;
+        }
+      }
+
       const sim = game.clone();
-      const bM = botColor === T_BLACK ? { type: 'place', x, y } : { type: 'pass' };
-      const wM = botColor === T_WHITE ? { type: 'place', x, y } : { type: 'pass' };
+      const bM = color === T_BLACK ? { type: 'place', x, y } : { type: 'pass' };
+      const wM = color === T_WHITE ? { type: 'place', x, y } : { type: 'pass' };
       const res = sim.resolve(bM, wM, { skipScoring: true });
 
       let capturedOpp = 0, lostOwn = 0;
       if (res.captured) {
         for (const c of res.captured) {
           if (c.color === oppColor) capturedOpp += c.count;
-          if (c.color === botColor) lostOwn += c.count;
+          if (c.color === color) lostOwn += c.count;
         }
       }
-      // Never play pure self-capture
       if (lostOwn > 0 && capturedOpp === 0) continue;
 
-      let value = 0;
-      if (capturedOpp > 0) value += 50 + capturedOpp * 18;
-      if (lostOwn > 0) value -= lostOwn * 20;
+      let h = eyeSplitBonus + nakadeBonus;
+      if (capturedOpp > 0) h += 46 + capturedOpp * 19;
 
-      // Save friendly chains currently in atari
-      for (const n of neighbors) {
-        if (n.point.type === botColor) {
-          const beforeLibs = game.countLiberties(game.findChain(n.x, n.y));
-          if (beforeLibs === 1 && sim.board[y][x].type === botColor) {
-            const afterLibs = sim.countLiberties(sim.findChain(x, y));
-            if (afterLibs >= 2) value += 36;
-          }
-        } else if (n.point.type === oppColor) {
-          const oppLibs = game.countLiberties(game.findChain(n.x, n.y));
-          if (oppLibs === 2) value += 11; // put pressure / atari
-          else value += 4;
+      let myAfterLibs = 0;
+      let myAfterLen = 1;
+      if (sim.board[y][x].type === color) {
+        const myAfterChain = sim.findChain(x, y);
+        myAfterLen = myAfterChain.length;
+        myAfterLibs = sim.countLiberties(myAfterChain);
+        if (myAfterLibs === 1 && capturedOpp === 0) {
+          if (myAfterLen > 1) h -= 85 + myAfterLen * 12;
+          else if (nakadeBonus === 0) h -= 26;
+        } else {
+          h += Math.min(4, myAfterLibs) * 1.8;
         }
       }
 
-      // Claiming an open collision is tactically valuable in Tongbu Go
-      if (p.type === T_COLLISION && p.strikes === 1) value += 9;
-
-      // Positional preference for 3rd/4th line & star points
-      const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
-      if (edgeDist === 2 || edgeDist === 3) value += 5;
-      else if (edgeDist === 1) value += 2.5;
-      else if (edgeDist === 0) value -= 2;
-
-      // Liberties of resulting chain
-      if (sim.board[y][x].type === botColor) {
-        const myLibs = sim.countLiberties(sim.findChain(x, y));
-        if (myLibs === 1 && capturedOpp === 0) value -= 24;
-        else value += Math.min(4, myLibs) * 1.5;
+      const adjFriendlyChains = new Set();
+      const adjOppChains = new Set();
+      for (const n of neighbors) {
+        if (n.point.type === color) {
+          const cid = info.chainIdAt[n.y][n.x];
+          if (!adjFriendlyChains.has(cid)) {
+            adjFriendlyChains.add(cid);
+            const fch = info.chains[cid];
+            if (!fch.touchesClosed && fch.libs.size === 1) {
+              if (myAfterLibs >= 2) h += 38 + fch.stones.length * 14;
+              else h -= 30;
+            } else if (!fch.touchesClosed && fch.libs.size === 2 && myAfterLibs >= 3) {
+              h += 9 + fch.stones.length * 2.2;
+            }
+          }
+        } else if (n.point.type === oppColor) {
+          const ocid = info.chainIdAt[n.y][n.x];
+          if (!adjOppChains.has(ocid)) {
+            adjOppChains.add(ocid);
+            const och = info.chains[ocid];
+            if (!och.touchesClosed) {
+              if (och.libs.size === 2) h += 13 + och.stones.length * 4.5;
+              else if (och.libs.size === 3) h += 4.5 + och.stones.length * 1.1;
+              else h += 2.0;
+            }
+          }
+        }
       }
 
-      value += Math.random() * 4.5;
-      candidates.push({ x, y, value });
+      if (adjFriendlyChains.size >= 2 && myAfterLibs >= 2) h += 10 + adjFriendlyChains.size * 3;
+      if (adjOppChains.size >= 2 && myAfterLibs >= 2) h += 8.5;
+
+      let diagOwn = 0, diagOpp = 0;
+      for (const [dx, dy] of [[-1,-1],[1,-1],[-1,1],[1,1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && nx < size && ny >= 0 && ny < size) {
+          const dt = game.board[ny][nx].type;
+          if (dt === color) diagOwn++;
+          else if (dt === oppColor) diagOpp++;
+        }
+      }
+      if (adjFriendlyChains.size === 0 && diagOwn >= 1 && myAfterLibs >= 3) h += 4.5;
+      if (adjOppChains.size === 0 && capturedOpp === 0 && eyeSplitBonus === 0 && createsEmptyTriangle(game, color, x, y)) {
+        h -= 7.5;
+      }
+
+      if (p.type === T_COLLISION && p.strikes === 1) {
+        h += 10.5;
+        for (const cid of adjFriendlyChains) {
+          if (info.chains[cid].libs.size <= 2) h += 16 + info.chains[cid].stones.length * 4;
+        }
+      }
+      for (const n of neighbors) {
+        if (n.point.type === T_COLLISION && n.point.strikes === 2) h += 5.5;
+      }
+
+      const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
+      const localInf = info.inf[y][x] * sign;
+
+      if (isOpening) {
+        if (edgeDist === 2) h += 9.5;
+        else if (edgeDist === 3) h += 7.5;
+        else if (edgeDist === 1) h -= 2.5;
+        else if (edgeDist === 0) h -= 9.0;
+        if (Math.abs(localInf) <= 2.5) h += 5.5;
+        else if (localInf > 5) h -= 3.5;
+      } else {
+        const absInf = Math.abs(localInf);
+        if (absInf <= 3.5) h += 9.5 - absInf * 1.4;
+        else if (localInf > 7 && adjOppChains.size === 0 && capturedOpp === 0 && eyeSplitBonus === 0) {
+          h -= 4.5;
+        }
+        if (edgeDist === 0) {
+          if (adjOppChains.size > 0 || diagOpp > 0 || eyeSplitBonus > 0 || nakadeBonus > 0) h += 3.5;
+          else h -= 5.0;
+        } else if (edgeDist === 2 || edgeDist === 1) {
+          h += 2.2;
+        }
+      }
+
+      if (h > -25) candidates.push({ x, y, h });
     }
   }
 
-  if (candidates.length === 0) return { type: 'pass' };
-  candidates.sort((a, b) => b.value - a.value);
-  const best = candidates[0];
-  if (best.value < 2.2 || (lastHumanWasPass && best.value < 8)) {
+  candidates.sort((a, b) => b.h - a.h);
+  return candidates.slice(0, maxKeep);
+}
+
+function chooseBotMove(game, botColor, lastHumanWasPass, levelOverride) {
+  const level = levelOverride || (typeof ui === 'object' && ui && ui.botLevel) || 'strong';
+  const oppColor = botColor === T_BLACK ? T_WHITE : T_BLACK;
+  const info = analyzeBoardForBot(game);
+
+  if (level === 'casual') {
+    const cands = rankCandidatesForSide(game, botColor, info, 14);
+    if (cands.length === 0) return { type: 'pass' };
+    for (const c of cands) c.noisy = c.h + (Math.random() - 0.5) * 14;
+    cands.sort((a, b) => b.noisy - a.noisy);
+    if (cands[0].h < 3.5 || (lastHumanWasPass && cands[0].h < 9.5)) return { type: 'pass' };
+    return { type: 'place', x: cands[0].x, y: cands[0].y };
+  }
+
+  if (level === 'tactical') {
+    const cands = rankCandidatesForSide(game, botColor, info, 10);
+    if (cands.length === 0) return { type: 'pass' };
+    for (const c of cands) c.noisy = c.h + (Math.random() - 0.5) * 4.2;
+    cands.sort((a, b) => b.noisy - a.noisy);
+    if (cands[0].h < 3.0 || (lastHumanWasPass && cands[0].h < 8.5)) return { type: 'pass' };
+    return { type: 'place', x: cands[0].x, y: cands[0].y };
+  }
+
+  // LEVEL = 'strong': Simultaneous-Move Game-Theoretic Payoff Matrix Read-Ahead
+  const K = game.size <= 9 ? 9 : (game.size <= 13 ? 8 : 6);
+  const myTop = rankCandidatesForSide(game, botColor, info, K);
+  if (myTop.length === 0) return { type: 'pass' };
+
+  const oppTop = rankCandidatesForSide(game, oppColor, info, Math.min(K, 7));
+  const oppActions = oppTop.map(c => ({ move: { type: 'place', x: c.x, y: c.y }, h: c.h }));
+  oppActions.push({
+    move: { type: 'pass' },
+    h: lastHumanWasPass ? Math.max(8, (oppTop[0] ? oppTop[0].h : 0) + 2) : 3.5
+  });
+
+  const maxOppH = Math.max(...oppActions.map(a => a.h));
+  const temp = 8.0;
+  let weightSum = 0;
+  for (const a of oppActions) {
+    a.w = Math.exp(Math.max(-8, (a.h - maxOppH) / temp));
+    weightSum += a.w;
+  }
+  for (const a of oppActions) a.p = a.w / (weightSum || 1);
+
+  let stoneCount = 0;
+  for (const ch of info.chains) stoneCount += ch.stones.length;
+  const useExactDead = game.size <= 13 && stoneCount >= Math.floor(game.size * game.size * 0.44);
+
+  const myActions = myTop.map(c => ({ move: { type: 'place', x: c.x, y: c.y }, h: c.h }));
+  myActions.push({ move: { type: 'pass' }, h: 2.0 });
+
+  let bestAction = myActions[myActions.length - 1];
+  let bestUtility = -1e9;
+  let passUtility = -1e9;
+
+  for (const myAct of myActions) {
+    let ev = 0;
+    let worst = 1e9;
+    for (const oppAct of oppActions) {
+      const sim = game.clone();
+      const bM = botColor === T_BLACK ? myAct.move : oppAct.move;
+      const wM = botColor === T_WHITE ? myAct.move : oppAct.move;
+      if (bM.type === 'pass' && wM.type === 'pass') {
+        const vPass = evaluateBoardPosition(sim, botColor, game.size <= 13);
+        ev += oppAct.p * vPass;
+        if (vPass < worst) worst = vPass;
+        continue;
+      }
+      sim.resolve(bM, wM, { skipScoring: true });
+      const v = evaluateBoardPosition(sim, botColor, useExactDead);
+      ev += oppAct.p * v;
+      if (v < worst) worst = v;
+    }
+    const prior = myAct.move.type === 'pass' ? 0 : myAct.h * 0.065;
+    const utility = 0.74 * ev + 0.26 * worst + prior + (Math.random() * 0.06);
+    if (myAct.move.type === 'pass') passUtility = utility;
+    if (utility > bestUtility) {
+      bestUtility = utility;
+      bestAction = myAct;
+    }
+  }
+
+  const passMargin = lastHumanWasPass ? 0.65 : 0.35;
+  if (bestAction.move.type === 'pass' || (myTop[0].h < 2.5 && bestUtility - passUtility < passMargin)) {
     return { type: 'pass' };
   }
-  return { type: 'place', x: best.x, y: best.y };
+  if (bestUtility - passUtility < (lastHumanWasPass ? 0.45 : 0.18) && stoneCount > game.size * game.size * 0.35) {
+    return { type: 'pass' };
+  }
+  return bestAction.move;
+}
+
+function evaluateBotReopenDecision(game, botColor, x, y, levelOverride) {
+  const p = game.get(x, y);
+  if (!p || p.type !== T_COLLISION || p.strikes !== 2) return { accept: false, reason: '' };
+  const level = levelOverride || (typeof ui === 'object' && ui && ui.botLevel) || 'strong';
+  const info = analyzeBoardForBot(game);
+
+  // Never reopen a closed collision X that is serving as a life-saving liberty for our own chain!
+  for (const n of game.neighbors(x, y)) {
+    if (n.point.type === botColor) {
+      const fch = info.chains[info.chainIdAt[n.y][n.x]];
+      if (fch && (fch.libs.size <= 2 || (!fch.touchesUnsealed && fch.eyeRegions.length < 2))) {
+        return { accept: false, reason: 'that closed collision protects its group' };
+      }
+    }
+  }
+
+  const useDead = game.size <= 13;
+  const valClosed = evaluateBoardPosition(game, botColor, useDead);
+  const sim = game.clone();
+  sim.board[y][x] = { type: T_EMPTY, strikes: 0 };
+  const valReopened = evaluateBoardPosition(sim, botColor, useDead);
+
+  const tol = level === 'casual' ? -1.2 : (level === 'tactical' ? -0.35 : -0.1);
+  if (valReopened - valClosed < tol) {
+    return { accept: false, reason: 'keeping it closed favors its position' };
+  }
+  return { accept: true, reason: '' };
 }
 
 // ===== State snapshot / restore =====
@@ -1891,6 +2349,10 @@ const ui = {
 
   // Bot mode state
   botHumanColor: T_BLACK,
+  botLevel: (function() {
+    const saved = safeGetStorage('tongbu_bot_level');
+    return (saved === 'casual' || saved === 'tactical' || saved === 'strong') ? saved : 'strong';
+  })(),
 
   // Debug Room live area scoreboard option (off by default, like real Go)
   debugLiveScore: false,
@@ -4247,6 +4709,14 @@ function updateUI() {
 
   // ---- MODE 2: PRACTICE VS. BOT ----
   if (ui.mode === 'bot') {
+    const lvlNames = {
+      strong: '🤖 Strong Bot (Read-Ahead)',
+      tactical: '🤖 Tactical Tongbu Bot',
+      casual: '🤖 Casual Practice Bot'
+    };
+    document.getElementById('bot-title-badge').textContent = lvlNames[ui.botLevel] || lvlNames.strong;
+    const lvlSel = document.getElementById('bot-level-select');
+    if (lvlSel && lvlSel.value !== ui.botLevel) lvlSel.value = ui.botLevel;
     document.getElementById('bot-seat-badge').textContent =
       ui.botHumanColor === T_BLACK ? 'You play Black ●' : 'You play White ○';
 
@@ -4464,16 +4934,11 @@ function freeCollision(x, y) {
     return;
   }
   if (ui.mode === 'bot') {
-    // Bot evaluates whether freeing is reasonable (agrees unless clearly surrounded by human stones)
-    const neighbors = ui.game.neighbors(x, y);
     const botCol = ui.botHumanColor === T_BLACK ? T_WHITE : T_BLACK;
-    let botAdj = 0, humAdj = 0;
-    for (const n of neighbors) {
-      if (n.point.type === botCol) botAdj++;
-      else if (n.point.type === ui.botHumanColor) humAdj++;
-    }
-    if (humAdj > botAdj + 1 && Math.random() < 0.65) {
-      showToast(`Bot declined reopening ${coordName(x, y)}.`);
+    const decision = evaluateBotReopenDecision(ui.game, botCol, x, y, ui.botLevel);
+    if (!decision.accept) {
+      const why = decision.reason ? ` (${decision.reason})` : '';
+      showToast(`Bot declined reopening ${coordName(x, y)}${why}.`);
       return;
     }
     const p = ui.game.board[y][x];
@@ -4877,7 +5342,7 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '17-online',
+    version: '18-online',
     mode: ui.mode,
     boardSize: ui.game.size,
     date: new Date().toISOString(),
@@ -5008,7 +5473,22 @@ document.getElementById('leave-room-btn').addEventListener('click', () => {
   teardownOnlineSession(false);
 });
 
-// Bot color swap
+// Bot difficulty & color swap
+document.getElementById('bot-level-select').addEventListener('change', (e) => {
+  const next = e.target.value;
+  if (next === 'strong' || next === 'tactical' || next === 'casual') {
+    ui.botLevel = next;
+    safeSetStorage('tongbu_bot_level', next);
+    const labels = {
+      strong: 'Strong ★ (Simultaneous Matrix Read-Ahead)',
+      tactical: 'Tactical (Positional + Shape)',
+      casual: 'Casual (Relaxed Practice)'
+    };
+    showToast(`Bot strength set to ${labels[next]}.`);
+    updateUI();
+  }
+});
+
 document.getElementById('bot-swap-btn').addEventListener('click', () => {
   const doSwap = () => {
     ui.botHumanColor = ui.botHumanColor === T_BLACK ? T_WHITE : T_BLACK;
