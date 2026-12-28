@@ -5,7 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v18)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v19)
+  v19 updates:
+  • Fixed closed-collision life propagation in dead-stone detection so not only
+    stones orthogonally touching a closed collision (X), but also stones and
+    multi-chain groups connected to X via 1-step empty/collision bridges,
+    tiger's mouths, diagonals, bamboo joints, or private eyes are automatically
+    counted alive.
+  • Redesigned collision & negotiation rules with TWO selectable modes:
+    - Mode 1 (ko3): 3-Strike Ko-Cooldown + Endgame Unseal & Concession.
+      Strikes 1 and 2 each trigger a 1-turn Ko-like cooldown where neither
+      player may play that point; Strike 3 creates a closed collision (X).
+      On simultaneous double-pass: if > 2 closed collisions exist, all closed
+      collisions reopen simultaneously and play continues until a double-pass
+      occurs with <= 2 closed collisions; if 1 or 2 closed collisions remain,
+      a simultaneous Final Concession prompt lets players offer/take points
+      (filling compatible concessions, then ending & scoring).
+    - Mode 2 (periodic3): 2-Strike + Mandatory Simultaneous Reopen at 3+ Closed.
+      Whenever >= 3 closed collisions are on the board, players must each
+      simultaneously choose 1 closed collision to reopen (same pick = 1 reopens;
+      different picks = both reopen), repeating every 3 turns while >= 3 remain.
   v18 updates:
   • Upgraded Practice Bot AI into a Simultaneous-Move Matrix Read-Ahead engine:
     models the opponent's likely simultaneous moves via softmax counterfactual
@@ -125,7 +144,21 @@
 
   .top-bar {
     display: flex; gap: 6px; flex-wrap: wrap;
-    justify-content: center; margin-bottom: 12px; max-width: 720px;
+    justify-content: center; margin-bottom: 8px; max-width: 720px;
+  }
+  .rule-mode-bar {
+    display: flex; align-items: center; justify-content: center;
+    gap: 8px; flex-wrap: wrap; margin-bottom: 11px;
+    width: 100%; max-width: 620px;
+    background: #efe9da; border: 1px solid var(--line);
+    border-radius: 9px; padding: 6px 12px; font-size: 13px;
+  }
+  .rule-mode-bar label {
+    font-weight: 700; color: var(--accent-dark); white-space: nowrap;
+  }
+  .rule-mode-bar select {
+    flex: 1 1 260px; min-width: 0; padding: 6px 28px 6px 10px;
+    font-size: 13px; font-weight: 600;
   }
   .top-bar button, .top-bar select {
     padding: 6px 11px; font-size: 13.5px;
@@ -348,10 +381,51 @@
     white-space: nowrap;
   }
   .chip.open { background: #fff4d9; color: var(--warn); border-color: #e8d49a; }
+  .chip.cooldown { background: #e8edff; color: #3730a3; border-color: #b9c3f5; }
   .chip.closed { background: #fbd9d9; color: var(--bad); border-color: #f0b0b0; }
+  .chip.pickable { cursor: pointer; transition: transform 0.1s, box-shadow 0.15s; }
+  .chip.pickable:hover { background: #ffe4e4; }
+  .chip.selected-pick {
+    background: #fff3cd; color: #7c2d12; border-color: #d97706;
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.35); font-weight: 700;
+  }
   .chip button {
     padding: 3px 9px; font-size: 12px; font-weight: 600; border-radius: 12px;
     background: #fff; border-color: currentColor; color: inherit;
+  }
+  .collision-note {
+    font-size: 12px; color: var(--muted); text-align: center; margin-bottom: 5px;
+  }
+  .concede-card {
+    width: 100%; background: #fffaf0; border: 1.5px solid #d9a441;
+    border-radius: 10px; padding: 12px 14px; display: flex;
+    flex-direction: column; gap: 10px;
+  }
+  .concede-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; background: #fff;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  }
+  .concede-coord {
+    font-weight: 800; font-size: 14.5px; color: var(--bad); min-width: 56px;
+  }
+  .concede-opts {
+    display: flex; gap: 6px; flex: 1 1 220px; justify-content: flex-end;
+  }
+  .concede-opt-btn {
+    flex: 1 1 110px; padding: 7px 10px; font-size: 12.5px; font-weight: 600;
+    border-radius: 7px; text-align: center;
+  }
+  .concede-opt-btn.active-take {
+    background: var(--accent-dark); color: #fff; border-color: var(--accent-dark);
+  }
+  .concede-opt-btn.active-give {
+    background: var(--good); color: #fff; border-color: var(--good);
+  }
+  .concede-swap-label {
+    display: flex; align-items: center; gap: 8px; font-size: 12.5px;
+    color: var(--ink); background: #f7f1e1; padding: 7px 10px;
+    border-radius: 7px; cursor: pointer;
   }
 
   .action-row {
@@ -368,6 +442,7 @@
   .legend-dot.b { background: #111; }
   .legend-dot.w { background: #fff; border: 1px solid #333; }
   .legend-dot.o { background: #fff4d9; border: 1.5px dashed var(--bad); }
+  .legend-dot.k { background: #e8edff; border: 1.5px solid #3730a3; }
   .legend-dot.c { background: #fbd9d9; border: 1.5px solid var(--bad); }
   .legend-dot.n { background: #bbb; border: 1px solid #333; }
 
@@ -544,7 +619,9 @@
     .online-panel { padding: 11px 12px; }
     .lobby-grid { grid-template-columns: 1fr; gap: 10px; }
     .lobby-box { padding: 10px 11px; }
-    #join-code-input, #firebase-url-input, #host-color-select, #bot-level-select { font-size: 16px; }
+    #join-code-input, #firebase-url-input, #host-color-select, #bot-level-select, #collision-mode-select { font-size: 16px; }
+    .rule-mode-bar { padding: 7px 10px; gap: 6px; margin-bottom: 9px; }
+    .rule-mode-bar select { width: 100%; flex-basis: 100%; }
     .lobby-footer { flex-direction: column; align-items: stretch; text-align: center; }
     .lobby-footer button { width: 100%; padding: 8px 10px; }
 
@@ -610,6 +687,14 @@
   <button id="rules-btn" type="button">Rules</button>
 </div>
 
+<div class="rule-mode-bar">
+  <label for="collision-mode-select">Collision Mode:</label>
+  <select id="collision-mode-select" aria-label="Collision and negotiation ruleset">
+    <option value="ko3">Mode 1: 3-Strike Ko Cooldown + Endgame Unseal</option>
+    <option value="periodic3">Mode 2: 3+ Closed Auto-Reopen (Every 3 Turns)</option>
+  </select>
+</div>
+
 <div class="game-area">
 
   <!-- Online Lobby & Active Room Header -->
@@ -652,6 +737,7 @@
           <span class="badge code" id="room-code-badge">ROOM ------</span>
           <span class="badge wait" id="room-status-badge">Connecting…</span>
           <span class="badge" id="room-seat-badge">You: Black ●</span>
+          <span class="badge" id="room-mode-badge">Mode 1: 3-Strike Ko</span>
         </div>
         <div class="room-actions">
           <button id="sim-switch-seat-btn" class="subtle" type="button" hidden>Switch view: Black ↔ White</button>
@@ -731,6 +817,7 @@
     <span><span class="legend-dot b"></span>Black</span>
     <span><span class="legend-dot w"></span>White</span>
     <span><span class="legend-dot o"></span>Open collision (?)</span>
+    <span id="legend-ko-item"><span class="legend-dot k"></span>1-turn Ko cooldown</span>
     <span><span class="legend-dot c"></span>Closed collision (X)</span>
     <span><span class="legend-dot n"></span>Neutral (N)</span>
   </div>
@@ -755,17 +842,18 @@
     <p><strong>Both players move at the same time.</strong> No first-move advantage. No komi.</p>
     <h3>On your turn</h3>
     <p>Both players secretly choose a move, then reveal together. A move is: play an empty point, play an open collision, or pass. As in standard Go, <strong>self-capture (suicide)</strong> is illegal — you cannot play a point that leaves your group with zero liberties on the current board unless that stone simultaneously reduces an adjacent opponent group to zero liberties.</p>
-    <h3>Resolution</h3>
+    <h3>Collision &amp; Reopening Modes (Choose Above Board)</h3>
+    <ul>
+      <li><strong>Mode 1 — 3-Strike Ko Cooldown + Endgame Unseal:</strong> Colliding on a point for the <strong>1st</strong> or <strong>2nd</strong> time puts that point into a 1-turn Ko-like cooldown (counts as a liberty, neither player may play it on the next turn, then reopens as playable <code>?1</code> / <code>?2</code>). A <strong>3rd</strong> collision turns it into a <strong>closed collision (X)</strong>. When both players pass simultaneously: if <strong>3 or more</strong> closed collisions are on the board, all closed collisions reopen simultaneously and play continues until a double-pass occurs with <strong>2 or fewer</strong> closed collisions. At 1–2 closed collisions, a <strong>Final Concession</strong> prompt asks each player which point(s) they want to take vs. are willing to give up; compatible concessions fill in, and the game moves to scoring.</li>
+      <li><strong>Mode 2 — 3+ Closed Auto-Reopen (Every 3 Turns):</strong> Colliding once creates an open collision (<code>?</code>); colliding a 2nd time creates a closed collision (<code>X</code>). Whenever <strong>3 or more</strong> closed collisions exist on the board, both players must simultaneously pick one closed collision each to reopen (if both pick the same point, only that one reopens; otherwise both reopen). While 3+ closed collisions remain on the board, this mandatory reopen repeats <strong>every 3 turns</strong>.</li>
+    </ul>
+    <h3>Capture &amp; Mutual-Suicide Resolution</h3>
     <ol>
-      <li>Both pass → confirm any dead stones on the board, then count final area score.</li>
-      <li>Both pick the same empty point → that point becomes an <strong>open collision</strong> (playable, counts as a liberty).</li>
-      <li>Both pick the same open collision → it becomes a <strong>closed collision</strong> (still a liberty, but not playable).</li>
-      <li>Only one player picks an open collision → that player takes the point.</li>
-      <li>Otherwise, place both stones and resolve <strong>uncontested captures first</strong>: any zero-liberty group that did not itself deal a counter-capturing blow on this turn is removed first, so a stone capturing an opponent group in atari stays on the board just like in standard Go.</li>
-      <li>If any chains <em>still</em> have zero liberties after uncontested captures are cleared: two newly placed isolated single stones both still at zero liberties become permanent <strong>neutrals</strong> (walls, score 0), and any other remaining zero-liberty chains are captured simultaneously.</li>
+      <li>Only one player picks a playable open collision → that player takes the point.</li>
+      <li>Place stones and resolve <strong>uncontested captures first</strong>: any zero-liberty group that did not itself deal a counter-capturing blow on this turn is removed first.</li>
+      <li>If any chains <em>still</em> have zero liberties: two newly placed isolated single stones both at zero liberties become permanent <strong>neutrals (N)</strong> (walls, 0 liberties, score 0), and any other remaining zero-liberty chains are captured simultaneously.</li>
+      <li>Stones and connected groups linked to a surviving <strong>closed collision (X)</strong> at game end are alive even if otherwise surrounded.</li>
     </ol>
-    <h3>Negotiation</h3>
-    <p>Before moves resolve on any turn with collisions on the board, either player may tap <strong>Reopen</strong> on a closed collision to propose reopening it. If both agree, it becomes an empty playable point again with no turn cost.</p>
     <h3>Online Commit–Reveal Fairness</h3>
     <p>When you lock in a move online, your browser sends only a cryptographic <code>SHA-256</code> commitment hash. Move coordinates are revealed only after both players have locked in, so neither side can inspect network traffic to peek early.</p>
     <h3>Scoring (area)</h3>
@@ -1013,15 +1101,33 @@ function randomRoomCode() {
   return out;
 }
 
+function sanitizeCommitmentAction(move) {
+  if (!move || move.type === 'pass') return { type: 'pass' };
+  if (move.type === 'reopen') return { type: 'reopen', x: Number(move.x), y: Number(move.y) };
+  if (move.type === 'concede') {
+    const cleanChoices = {};
+    const raw = (move.choices && typeof move.choices === 'object') ? move.choices : {};
+    for (const k of Object.keys(raw).sort()) {
+      cleanChoices[k] = raw[k] === 'give' ? 'give' : 'take';
+    }
+    return { type: 'concede', choices: cleanChoices, requireSwap: Boolean(move.requireSwap) };
+  }
+  return { type: 'place', x: Number(move.x), y: Number(move.y) };
+}
+
 function canonicalMoveString(move) {
-  if (!move || move.type === 'pass') return 'pass';
-  return `place:${Number(move.x)},${Number(move.y)}`;
+  const m = sanitizeCommitmentAction(move);
+  if (m.type === 'pass') return 'pass';
+  if (m.type === 'reopen') return `reopen:${m.x},${m.y}`;
+  if (m.type === 'concede') {
+    const pairs = Object.keys(m.choices).sort().map(k => `${k}=${m.choices[k]}`).join(';');
+    return `concede:${m.requireSwap ? 1 : 0}:${pairs}`;
+  }
+  return `place:${m.x},${m.y}`;
 }
 
 function makeMoveCommitment(move) {
-  const clean = (!move || move.type === 'pass')
-    ? { type: 'pass' }
-    : { type: 'place', x: Number(move.x), y: Number(move.y) };
+  const clean = sanitizeCommitmentAction(move);
   const nonce = randomHex(12);
   const hash = sha256Hex(canonicalMoveString(clean) + ':' + nonce);
   return { move: clean, nonce, hash };
@@ -1112,32 +1218,98 @@ const T_WHITE = 'white';
 const T_COLLISION = 'collision';
 const T_NEUTRAL = 'neutral';
 
+const MODE_KO3 = 'ko3';
+const MODE_PERIODIC3 = 'periodic3';
+
+function normalizeRuleMode(m) {
+  return m === MODE_PERIODIC3 ? MODE_PERIODIC3 : MODE_KO3;
+}
+
 class Point {
-  constructor() { this.type = T_EMPTY; this.strikes = 0; }
+  constructor() { this.type = T_EMPTY; this.strikes = 0; this.cooldownUntilTurn = 0; }
 }
 
 class Game {
-  constructor(size) {
+  constructor(size, ruleMode) {
     this.size = size;
+    this.ruleMode = normalizeRuleMode(ruleMode);
     this.board = Array.from({length: size}, () =>
       Array.from({length: size}, () => new Point()));
     this.captures = { black: 0, white: 0 };
     this.turn = 1;
+    this.subPhase = 'play'; // 'play' | 'reopen-pick' | 'concede-pick' | 'scoring'
+    this.phaseSeq = 0;
+    this.reopenCooldown = 0;
     this.scoringPhase = false;
     this.deadKeys = [];
     this.gameOver = false;
     this.resignedBy = null;
   }
 
+  actionKey() {
+    return `${this.turn}:${this.subPhase || 'play'}:${this.phaseSeq || 0}`;
+  }
+
+  closedStrikeTarget() {
+    return this.ruleMode === MODE_KO3 ? 3 : 2;
+  }
+
+  isClosedCollision(p) {
+    return Boolean(p && p.type === T_COLLISION && p.strikes >= this.closedStrikeTarget());
+  }
+
+  isCooldownCollision(p) {
+    return Boolean(
+      this.ruleMode === MODE_KO3 &&
+      p &&
+      p.type === T_COLLISION &&
+      p.strikes > 0 &&
+      p.strikes < 3 &&
+      (p.cooldownUntilTurn || 0) > this.turn
+    );
+  }
+
+  isPlayableCollision(p) {
+    return Boolean(
+      p &&
+      p.type === T_COLLISION &&
+      p.strikes > 0 &&
+      p.strikes < this.closedStrikeTarget() &&
+      !this.isCooldownCollision(p)
+    );
+  }
+
+  isPlayablePoint(p) {
+    return Boolean(p && (p.type === T_EMPTY || this.isPlayableCollision(p)));
+  }
+
+  listClosedCollisions() {
+    const out = [];
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        const p = this.board[y][x];
+        if (this.isClosedCollision(p)) out.push({ x, y, strikes: p.strikes });
+      }
+    }
+    return out;
+  }
+
   clone() {
-    const g = new Game(this.size);
+    const g = new Game(this.size, this.ruleMode);
     g.turn = this.turn;
+    g.subPhase = this.subPhase;
+    g.phaseSeq = this.phaseSeq;
+    g.reopenCooldown = this.reopenCooldown;
     g.scoringPhase = this.scoringPhase;
     g.deadKeys = [...this.deadKeys];
     g.gameOver = this.gameOver;
     g.resignedBy = this.resignedBy;
     g.captures = { ...this.captures };
-    g.board = this.board.map(row => row.map(p => ({ type: p.type, strikes: p.strikes })));
+    g.board = this.board.map(row => row.map(p => ({
+      type: p.type,
+      strikes: p.strikes,
+      cooldownUntilTurn: p.cooldownUntilTurn || 0
+    })));
     return g;
   }
 
@@ -1213,19 +1385,19 @@ class Game {
   isSelfCapture(color, x, y) {
     if (color !== T_BLACK && color !== T_WHITE) return false;
     const p = this.get(x, y);
-    if (!p) return false;
-    if (p.type !== T_EMPTY && !(p.type === T_COLLISION && p.strikes === 1)) return false;
+    if (!p || !this.isPlayablePoint(p)) return false;
 
     const oppColor = color === T_BLACK ? T_WHITE : T_BLACK;
     const prevType = p.type;
     const prevStrikes = p.strikes;
+    const prevCd = p.cooldownUntilTurn || 0;
     p.type = color;
     p.strikes = 0;
+    p.cooldownUntilTurn = 0;
     try {
       const myChain = this.findChain(x, y);
       if (this.countLiberties(myChain) > 0) return false;
 
-      // 0 liberties for own chain: legal only if this stone drops an adjacent opponent chain to 0 liberties
       for (const n of this.neighbors(x, y)) {
         if (n.point.type === oppColor) {
           const oppChain = this.findChain(n.x, n.y);
@@ -1236,13 +1408,13 @@ class Game {
     } finally {
       p.type = prevType;
       p.strikes = prevStrikes;
+      p.cooldownUntilTurn = prevCd;
     }
   }
 
   isLegalPlace(color, x, y) {
     const p = this.get(x, y);
-    if (!p) return false;
-    if (p.type !== T_EMPTY && !(p.type === T_COLLISION && p.strikes === 1)) return false;
+    if (!p || !this.isPlayablePoint(p)) return false;
     if (color && this.isSelfCapture(color, x, y)) return false;
     return true;
   }
@@ -1253,21 +1425,242 @@ class Game {
     return { type: 'place', x: move.x, y: move.y };
   }
 
+  resolveMandatoryReopen(blackAction, whiteAction) {
+    const closed = this.listClosedCollisions();
+    this.phaseSeq = (this.phaseSeq || 0) + 1;
+    if (closed.length === 0) {
+      this.subPhase = 'play';
+      return { type: 'mandatory-reopen', reopened: [], bPick: null, wPick: null };
+    }
+    const pickValid = (act) => {
+      if (act && act.type === 'reopen') {
+        const match = closed.find(c => c.x === Number(act.x) && c.y === Number(act.y));
+        if (match) return { x: match.x, y: match.y };
+      }
+      return { x: closed[0].x, y: closed[0].y };
+    };
+    const bPick = pickValid(blackAction);
+    const wPick = pickValid(whiteAction);
+    const toOpen = [{ x: bPick.x, y: bPick.y }];
+    if (wPick.x !== bPick.x || wPick.y !== bPick.y) {
+      toOpen.push({ x: wPick.x, y: wPick.y });
+    }
+    for (const pt of toOpen) {
+      const cell = this.board[pt.y][pt.x];
+      cell.type = T_EMPTY;
+      cell.strikes = 0;
+      cell.cooldownUntilTurn = 0;
+    }
+    this.reopenCooldown = 3;
+    this.subPhase = 'play';
+    return {
+      type: 'mandatory-reopen',
+      reopened: toOpen,
+      samePick: toOpen.length === 1,
+      bMove: { type: 'reopen', x: bPick.x, y: bPick.y },
+      wMove: { type: 'reopen', x: wPick.x, y: wPick.y }
+    };
+  }
+
+  resolveFinalConcession(blackAction, whiteAction) {
+    const closed = this.listClosedCollisions();
+    this.phaseSeq = (this.phaseSeq || 0) + 1;
+    const bChoices = (blackAction && blackAction.choices) || {};
+    const wChoices = (whiteAction && whiteAction.choices) || {};
+    const bSwap = Boolean(blackAction && blackAction.requireSwap && closed.length === 2);
+    const wSwap = Boolean(whiteAction && whiteAction.requireSwap && closed.length === 2);
+
+    const winners = {};
+    let bGiveCount = 0, bTakeCount = 0, bGotDesiredTake = false;
+    let wGiveCount = 0, wTakeCount = 0, wGotDesiredTake = false;
+
+    for (const c of closed) {
+      const k = `${c.x},${c.y}`;
+      const bs = bChoices[k] === 'give' ? 'give' : 'take';
+      const ws = wChoices[k] === 'give' ? 'give' : 'take';
+      if (bs === 'give') bGiveCount++; else bTakeCount++;
+      if (ws === 'give') wGiveCount++; else wTakeCount++;
+
+      if (bs === 'take' && ws === 'give') {
+        winners[k] = T_BLACK;
+        bGotDesiredTake = true;
+      } else if (bs === 'give' && ws === 'take') {
+        winners[k] = T_WHITE;
+        wGotDesiredTake = true;
+      } else {
+        winners[k] = null;
+      }
+    }
+
+    // Enforce conditional 1-for-1 trade if checked on a split (1 Give + 1 Take) offer
+    if (bSwap && bGiveCount === 1 && bTakeCount === 1 && !bGotDesiredTake) {
+      for (const k of Object.keys(winners)) {
+        if (winners[k] === T_WHITE) winners[k] = null;
+      }
+    }
+    if (wSwap && wGiveCount === 1 && wTakeCount === 1 && !wGotDesiredTake) {
+      for (const k of Object.keys(winners)) {
+        if (winners[k] === T_BLACK) winners[k] = null;
+      }
+    }
+
+    const filled = [];
+    const keptClosed = [];
+    const placedByColor = { [T_BLACK]: [], [T_WHITE]: [] };
+
+    for (const c of closed) {
+      const k = `${c.x},${c.y}`;
+      const winCol = winners[k];
+      if (!winCol) {
+        keptClosed.push({ x: c.x, y: c.y });
+        continue;
+      }
+      const cell = this.board[c.y][c.x];
+      const prevStrikes = cell.strikes;
+      cell.type = winCol;
+      cell.strikes = 0;
+      cell.cooldownUntilTurn = 0;
+
+      // Ensure filling a ceded point isn't pure self-capture without capturing adjacent opponent stones
+      const myCh = this.findChain(c.x, c.y);
+      const oppCol = winCol === T_BLACK ? T_WHITE : T_BLACK;
+      let capturesAdjOpp = false;
+      for (const n of this.neighbors(c.x, c.y)) {
+        if (n.point.type === oppCol && this.countLiberties(this.findChain(n.x, n.y)) === 0) {
+          capturesAdjOpp = true;
+        }
+      }
+      if (this.countLiberties(myCh) === 0 && !capturesAdjOpp) {
+        cell.type = T_COLLISION;
+        cell.strikes = prevStrikes;
+        keptClosed.push({ x: c.x, y: c.y });
+      } else {
+        filled.push({ x: c.x, y: c.y, color: winCol });
+        placedByColor[winCol].push({ x: c.x, y: c.y });
+      }
+    }
+
+    // Clear any opponent chains reduced to 0 liberties by the ceded stone(s)
+    const captured = [];
+    if (filled.length > 0) {
+      const totalCounts = { [T_BLACK]: 0, [T_WHITE]: 0 };
+      for (const f of filled) {
+        const oppCol = f.color === T_BLACK ? T_WHITE : T_BLACK;
+        for (const n of this.neighbors(f.x, f.y)) {
+          if (n.point.type === oppCol) {
+            const och = this.findChain(n.x, n.y);
+            if (och.length > 0 && this.countLiberties(och) === 0) {
+              for (const pt of och) {
+                this.board[pt.y][pt.x].type = T_EMPTY;
+                this.board[pt.y][pt.x].strikes = 0;
+                this.board[pt.y][pt.x].cooldownUntilTurn = 0;
+              }
+              totalCounts[oppCol] += och.length;
+            }
+          }
+        }
+      }
+      // Also clear any remaining 0-liberty chains
+      for (const { color, chain } of this.findZeroLibertyChains()) {
+        for (const pt of chain) {
+          this.board[pt.y][pt.x].type = T_EMPTY;
+          this.board[pt.y][pt.x].strikes = 0;
+          this.board[pt.y][pt.x].cooldownUntilTurn = 0;
+        }
+        totalCounts[color] += chain.length;
+      }
+      if (totalCounts[T_BLACK] > 0) {
+        this.captures.white += totalCounts[T_BLACK];
+        captured.push({ color: T_BLACK, count: totalCounts[T_BLACK] });
+      }
+      if (totalCounts[T_WHITE] > 0) {
+        this.captures.black += totalCounts[T_WHITE];
+        captured.push({ color: T_WHITE, count: totalCounts[T_WHITE] });
+      }
+    }
+
+    this.subPhase = 'scoring';
+    this.scoringPhase = true;
+    this.gameOver = false;
+    this.deadKeys = autoDetectDeadStones(this);
+    return {
+      type: 'concede-resolved',
+      filled,
+      keptClosed,
+      captured,
+      bMove: sanitizeCommitmentAction(blackAction),
+      wMove: sanitizeCommitmentAction(whiteAction)
+    };
+  }
+
+  maybeTriggerPeriodicReopen(opts) {
+    if (opts && opts.skipScoring) return;
+    if (this.ruleMode !== MODE_PERIODIC3) return;
+    if (this.reopenCooldown > 0) this.reopenCooldown--;
+    if (this.listClosedCollisions().length >= 3 && this.reopenCooldown === 0) {
+      this.subPhase = 'reopen-pick';
+    }
+  }
+
   resolve(blackMove, whiteMove, opts) {
+    if (this.subPhase === 'reopen-pick' && !(opts && opts.skipScoring)) {
+      return this.resolveMandatoryReopen(blackMove, whiteMove);
+    }
+    if (this.subPhase === 'concede-pick' && !(opts && opts.skipScoring)) {
+      return this.resolveFinalConcession(blackMove, whiteMove);
+    }
+
     const bMove = this.sanitizeMove(blackMove, T_BLACK);
     const wMove = this.sanitizeMove(whiteMove, T_WHITE);
+    this.phaseSeq = (this.phaseSeq || 0) + 1;
 
     if (bMove.type === 'pass' && wMove.type === 'pass') {
       if (opts && opts.skipScoring) {
         this.gameOver = true;
         return { type: 'gameover', bMove, wMove };
       }
+
+      if (this.ruleMode === MODE_KO3) {
+        const closed = this.listClosedCollisions();
+        if (closed.length > 2) {
+          for (const c of closed) {
+            const cell = this.board[c.y][c.x];
+            cell.type = T_EMPTY;
+            cell.strikes = 0;
+            cell.cooldownUntilTurn = 0;
+          }
+          this.subPhase = 'play';
+          this.scoringPhase = false;
+          this.gameOver = false;
+          return {
+            type: 'mass-reopen',
+            count: closed.length,
+            reopened: closed.map(c => ({ x: c.x, y: c.y })),
+            bMove,
+            wMove
+          };
+        }
+        if (closed.length >= 1) {
+          this.subPhase = 'concede-pick';
+          this.scoringPhase = false;
+          this.gameOver = false;
+          return {
+            type: 'concede-start',
+            closed: closed.map(c => ({ x: c.x, y: c.y })),
+            bMove,
+            wMove
+          };
+        }
+      }
+
+      this.subPhase = 'scoring';
       this.scoringPhase = true;
       this.gameOver = false;
       this.deadKeys = autoDetectDeadStones(this);
       return { type: 'scoring-start', bMove, wMove };
     }
 
+    this.subPhase = 'play';
     this.scoringPhase = false;
     this.deadKeys = [];
 
@@ -1276,26 +1669,38 @@ class Game {
 
     if (bXY && wXY && bXY.x === wXY.x && bXY.y === wXY.y) {
       const p = this.board[bXY.y][bXY.x];
-      if (p.type === T_EMPTY) {
-        p.type = T_COLLISION; p.strikes = 1;
-        return { type: 'collision-open', x: bXY.x, y: bXY.y, bMove, wMove };
-      }
-      if (p.type === T_COLLISION && p.strikes === 1) {
-        p.strikes = 2;
-        return { type: 'collision-closed', x: bXY.x, y: bXY.y, bMove, wMove };
+      const target = this.closedStrikeTarget();
+      if (p.type === T_EMPTY || (p.type === T_COLLISION && p.strikes < target)) {
+        p.type = T_COLLISION;
+        p.strikes = (p.strikes || 0) + 1;
+        if (p.strikes >= target) {
+          p.cooldownUntilTurn = 0;
+          this.maybeTriggerPeriodicReopen(opts);
+          return { type: 'collision-closed', x: bXY.x, y: bXY.y, strikes: p.strikes, bMove, wMove };
+        }
+        if (this.ruleMode === MODE_KO3) {
+          p.cooldownUntilTurn = this.turn + 2;
+          this.maybeTriggerPeriodicReopen(opts);
+          return { type: 'collision-cooldown', x: bXY.x, y: bXY.y, strikes: p.strikes, bMove, wMove };
+        }
+        p.cooldownUntilTurn = 0;
+        this.maybeTriggerPeriodicReopen(opts);
+        return { type: 'collision-open', x: bXY.x, y: bXY.y, strikes: p.strikes, bMove, wMove };
       }
     }
 
     const justPlaced = [];
     if (bXY) {
       const p = this.board[bXY.y][bXY.x];
-      if (p.type === T_COLLISION && p.strikes === 1) p.strikes = 0;
+      p.strikes = 0;
+      p.cooldownUntilTurn = 0;
       p.type = T_BLACK;
       justPlaced.push({color: T_BLACK, x: bXY.x, y: bXY.y});
     }
     if (wXY) {
       const p = this.board[wXY.y][wXY.x];
-      if (p.type === T_COLLISION && p.strikes === 1) p.strikes = 0;
+      p.strikes = 0;
+      p.cooldownUntilTurn = 0;
       p.type = T_WHITE;
       justPlaced.push({color: T_WHITE, x: wXY.x, y: wXY.y});
     }
@@ -1341,6 +1746,7 @@ class Game {
         for (const { x, y } of chain) {
           this.board[y][x].type = T_EMPTY;
           this.board[y][x].strikes = 0;
+          this.board[y][x].cooldownUntilTurn = 0;
         }
         totalCounts[color] += chain.length;
       }
@@ -1369,6 +1775,7 @@ class Game {
       for (const { x, y } of chain) {
         this.board[y][x].type = T_EMPTY;
         this.board[y][x].strikes = 0;
+        this.board[y][x].cooldownUntilTurn = 0;
       }
       totalCounts[color] += chain.length;
     }
@@ -1382,6 +1789,8 @@ class Game {
       this.captures.black += totalCounts[T_WHITE];
       captured.push({ color: T_WHITE, count: totalCounts[T_WHITE] });
     }
+
+    this.maybeTriggerPeriodicReopen(opts);
 
     if (mutualPoints) {
       return {
@@ -1490,7 +1899,15 @@ class Game {
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
         const p = this.board[y][x];
-        if (p.type === T_COLLISION) list.push({x, y, strikes: p.strikes});
+        if (p.type === T_COLLISION) {
+          list.push({
+            x, y,
+            strikes: p.strikes,
+            isClosed: this.isClosedCollision(p),
+            isCooldown: this.isCooldownCollision(p),
+            cooldownUntilTurn: p.cooldownUntilTurn || 0
+          });
+        }
       }
     }
     return list;
@@ -1533,14 +1950,100 @@ function autoDetectDeadStones(game) {
               q.push({ x: n.x, y: n.y });
             } else if (net === T_EMPTY || net === T_COLLISION) {
               libs.add(`${n.x},${n.y}`);
-              // Closed collisions (X) are unplayable liberties unless reopened by mutual consent
-              if (board[n.y][n.x].type === T_COLLISION && board[n.y][n.x].strikes === 2) {
+              if (game.isClosedCollision(board[n.y][n.x])) {
                 touchesClosed = true;
               }
             }
           }
         }
         chains.push({ id, color: et, stones, libs, touchesClosed });
+      }
+    }
+
+    // Propagate closed-collision life across genuinely connected stones & multi-chain groups:
+    // 1) Any stone/chain 1 empty/open-collision intersection away from a closed collision (C — e — X)
+    //    cannot be cut or captured in simultaneous Tongbu Go (playing e connects to X or creates a collision liberty).
+    // 2) Any friendly chain sharing a common empty/collision liberty (tiger's mouth, diagonal, bamboo joint,
+    //    1-point bridge: C2 — e — C1) or sharing an enclosed private (!touchesOpp) empty region with an
+    //    X-anchored chain is likewise connected and alive — while isolated stones >= 2 contested empty steps away
+    //    do NOT gain false life across open dame corridors.
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (!game.isClosedCollision(board[y][x])) continue;
+        for (const n1 of game.neighbors(x, y)) {
+          const t1 = effType(n1.x, n1.y);
+          if (t1 === T_BLACK || t1 === T_WHITE) {
+            chains[chainIdAt[n1.y][n1.x]].touchesClosed = true;
+          } else if (t1 === T_EMPTY || t1 === T_COLLISION) {
+            for (const n2 of game.neighbors(n1.x, n1.y)) {
+              const t2 = effType(n2.x, n2.y);
+              if (t2 === T_BLACK || t2 === T_WHITE) {
+                chains[chainIdAt[n2.y][n2.x]].touchesClosed = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    // Precompute enclosed single-color private open regions so chains surrounding the same private eye propagate life
+    const privateLinks = Array.from({ length: chains.length }, () => new Set());
+    {
+      const seenOpen = Array.from({ length: size }, () => Array(size).fill(false));
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const et = effType(x, y);
+          if ((et !== T_EMPTY && et !== T_COLLISION) || seenOpen[y][x]) continue;
+          const q = [{ x, y }];
+          seenOpen[y][x] = true;
+          const borderBlack = new Set(), borderWhite = new Set();
+          while (q.length) {
+            const cur = q.shift();
+            for (const n of game.neighbors(cur.x, cur.y)) {
+              const net = effType(n.x, n.y);
+              if (net === T_BLACK) borderBlack.add(chainIdAt[n.y][n.x]);
+              else if (net === T_WHITE) borderWhite.add(chainIdAt[n.y][n.x]);
+              else if ((net === T_EMPTY || net === T_COLLISION) && !seenOpen[n.y][n.x]) {
+                seenOpen[n.y][n.x] = true;
+                q.push({ x: n.x, y: n.y });
+              }
+            }
+          }
+          if (borderBlack.size >= 2 && borderWhite.size === 0) {
+            for (const a of borderBlack) for (const b of borderBlack) if (a !== b) privateLinks[a].add(b);
+          } else if (borderWhite.size >= 2 && borderBlack.size === 0) {
+            for (const a of borderWhite) for (const b of borderWhite) if (a !== b) privateLinks[a].add(b);
+          }
+        }
+      }
+    }
+    let propChanged = true;
+    while (propChanged) {
+      propChanged = false;
+      for (const ch of chains) {
+        if (ch.touchesClosed) continue;
+        let linked = false;
+        for (const otherId of privateLinks[ch.id]) {
+          if (chains[otherId].touchesClosed) { linked = true; break; }
+        }
+        if (!linked) {
+          for (const libKey of ch.libs) {
+            const [lx, ly] = libKey.split(',').map(Number);
+            for (const nb of game.neighbors(lx, ly)) {
+              if (effType(nb.x, nb.y) === ch.color) {
+                const otherId = chainIdAt[nb.y][nb.x];
+                if (otherId !== ch.id && chains[otherId].touchesClosed) {
+                  linked = true;
+                  break;
+                }
+              }
+            }
+            if (linked) break;
+          }
+        }
+        if (linked) {
+          ch.touchesClosed = true;
+          propChanged = true;
+        }
       }
     }
 
@@ -1642,7 +2145,6 @@ function autoDetectDeadStones(game) {
 
           const positivelyAlive =
             borderOppChainIds.size === 0 ||
-            hasClosedAnchor ||
             trueEyes >= 2 ||
             privateOpenCells >= 5 ||
             cells.length > Math.max(18, Math.floor(boardArea * 0.35)) ||
@@ -1679,11 +2181,11 @@ function autoDetectDeadStones(game) {
       }
       for (const cid of pocket.colChainIds) {
         const myCh = chains[cid];
-        if (myCh.libs.size < 2) continue;
+        if (myCh.touchesClosed || myCh.libs.size < 2) continue;
         let oppHasSafeAttack = false;
         for (const libKey of myCh.libs) {
           const [lx, ly] = libKey.split(',').map(Number);
-          if (board[ly][lx].type === T_COLLISION && board[ly][lx].strikes === 2) continue;
+          if (game.isClosedCollision(board[ly][lx])) continue;
           if (myCh.libs.size - 1 === 0) {
             oppHasSafeAttack = true;
             break;
@@ -1777,7 +2279,7 @@ function analyzeBoardForBot(game) {
           } else if (nt === T_EMPTY || nt === T_COLLISION) {
             libs.add(`${n.x},${n.y}`);
             if (nt === T_COLLISION) {
-              if (n.point.strikes === 2) touchesClosed = true;
+              if (game.isClosedCollision(n.point)) touchesClosed = true;
               else touchesOpen = true;
             }
           }
@@ -1795,6 +2297,40 @@ function analyzeBoardForBot(game) {
     for (const st of ch.stones) {
       for (const n of game.neighbors(st.x, st.y)) {
         if (n.point.type === opp) ch.adjOppIds.add(chainIdAt[n.y][n.x]);
+      }
+    }
+  }
+
+  // Propagate closed-collision connectivity across 1-step bridges & friendly shared liberties
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!game.isClosedCollision(board[y][x])) continue;
+      for (const n1 of game.neighbors(x, y)) {
+        if (n1.point.type === T_EMPTY || n1.point.type === T_COLLISION) {
+          for (const n2 of game.neighbors(n1.x, n1.y)) {
+            if (n2.point.type === T_BLACK || n2.point.type === T_WHITE) {
+              chains[chainIdAt[n2.y][n2.x]].touchesClosed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  let botProp = true;
+  while (botProp) {
+    botProp = false;
+    for (const ch of chains) {
+      if (ch.touchesClosed) continue;
+      for (const lk of ch.libs) {
+        const [lx, ly] = lk.split(',').map(Number);
+        for (const nb of game.neighbors(lx, ly)) {
+          if (nb.point.type === ch.color && chains[chainIdAt[nb.y][nb.x]].touchesClosed) {
+            ch.touchesClosed = true;
+            botProp = true;
+            break;
+          }
+        }
+        if (ch.touchesClosed) break;
       }
     }
   }
@@ -1969,7 +2505,7 @@ function rankCandidatesForSide(game, color, info, maxKeep) {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const p = game.board[y][x];
-      if (!isPlayable(p) || game.isSelfCapture(color, x, y)) continue;
+      if (!game.isPlayablePoint(p) || game.isSelfCapture(color, x, y)) continue;
 
       const rid = info.regionIdAt[y][x];
       const reg = rid >= 0 ? info.regions[rid] : null;
@@ -2112,14 +2648,14 @@ function rankCandidatesForSide(game, color, info, maxKeep) {
         h -= 7.5;
       }
 
-      if (p.type === T_COLLISION && p.strikes === 1) {
-        h += 10.5;
+      if (game.isPlayableCollision(p)) {
+        h += 9.5 + p.strikes * 2.0;
         for (const cid of adjFriendlyChains) {
-          if (info.chains[cid].libs.size <= 2) h += 16 + info.chains[cid].stones.length * 4;
+          if (info.chains[cid].libs.size <= 2) h += 14 + info.chains[cid].stones.length * 3.5;
         }
       }
       for (const n of neighbors) {
-        if (n.point.type === T_COLLISION && n.point.strikes === 2) h += 5.5;
+        if (game.isClosedCollision(n.point)) h += 5.5;
       }
 
       const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
@@ -2217,6 +2753,14 @@ function chooseBotMove(game, botColor, lastHumanWasPass, levelOverride) {
       const bM = botColor === T_BLACK ? myAct.move : oppAct.move;
       const wM = botColor === T_WHITE ? myAct.move : oppAct.move;
       if (bM.type === 'pass' && wM.type === 'pass') {
+        if (sim.ruleMode === MODE_KO3) {
+          const simClosed = sim.listClosedCollisions();
+          if (simClosed.length > 2) {
+            for (const c of simClosed) {
+              sim.board[c.y][c.x] = { type: T_EMPTY, strikes: 0, cooldownUntilTurn: 0 };
+            }
+          }
+        }
         const vPass = evaluateBoardPosition(sim, botColor, game.size <= 13);
         ev += oppAct.p * vPass;
         if (vPass < worst) worst = vPass;
@@ -2246,9 +2790,97 @@ function chooseBotMove(game, botColor, lastHumanWasPass, levelOverride) {
   return bestAction.move;
 }
 
+function chooseBotMandatoryReopen(game, botColor, levelOverride) {
+  const closed = game.listClosedCollisions();
+  if (closed.length === 0) return { type: 'reopen', x: 0, y: 0 };
+  const level = levelOverride || (typeof ui === 'object' && ui && ui.botLevel) || 'strong';
+  const useDead = game.size <= 13;
+  const info = analyzeBoardForBot(game);
+
+  let best = closed[0];
+  let bestVal = -1e9;
+  for (const c of closed) {
+    const sim = game.clone();
+    sim.board[c.y][c.x] = { type: T_EMPTY, strikes: 0, cooldownUntilTurn: 0 };
+    let v = evaluateBoardPosition(sim, botColor, useDead);
+
+    // Protect own low-liberty / 1-eye groups anchored to this X; target opponent groups anchored to this X!
+    for (const n of game.neighbors(c.x, c.y)) {
+      if (n.point.type === botColor) {
+        const fch = info.chains[info.chainIdAt[n.y][n.x]];
+        if (fch && !fch.touchesUnsealed && fch.eyeRegions.length < 2) v -= fch.stones.length * 4.5 + 8;
+      } else if (n.point.type === (botColor === T_BLACK ? T_WHITE : T_BLACK)) {
+        const och = info.chains[info.chainIdAt[n.y][n.x]];
+        if (och && !och.touchesUnsealed && och.eyeRegions.length < 2) v += och.stones.length * 4.5 + 8;
+      }
+    }
+    v += (Math.random() - 0.5) * (level === 'casual' ? 6.0 : 0.4);
+    if (v > bestVal) {
+      bestVal = v;
+      best = c;
+    }
+  }
+  return { type: 'reopen', x: best.x, y: best.y };
+}
+
+function chooseBotConcessionMove(game, botColor, levelOverride) {
+  const closed = game.listClosedCollisions();
+  const oppColor = botColor === T_BLACK ? T_WHITE : T_BLACK;
+  const level = levelOverride || (typeof ui === 'object' && ui && ui.botLevel) || 'strong';
+  const choices = {};
+  if (closed.length === 0) return { type: 'concede', choices, requireSwap: false };
+
+  const useDead = game.size <= 13;
+  const baseVal = evaluateBoardPosition(game, botColor, useDead);
+  const evals = closed.map(c => {
+    const k = `${c.x},${c.y}`;
+    const simBot = game.clone();
+    simBot.board[c.y][c.x] = { type: botColor, strikes: 0, cooldownUntilTurn: 0 };
+    const vBot = evaluateBoardPosition(simBot, botColor, useDead);
+
+    const simOpp = game.clone();
+    simOpp.board[c.y][c.x] = { type: oppColor, strikes: 0, cooldownUntilTurn: 0 };
+    const vOpp = evaluateBoardPosition(simOpp, botColor, useDead);
+
+    return {
+      key: k,
+      gainTake: Math.max(0, vBot - baseVal),
+      costGive: Math.max(0, baseVal - vOpp)
+    };
+  });
+
+  if (closed.length === 1) {
+    const e = evals[0];
+    // Concede single point only if giving it up costs essentially nothing (or casual friendliness)
+    const freeGiveLimit = level === 'casual' ? 1.4 : 0.15;
+    choices[e.key] = e.costGive <= freeGiveLimit ? 'give' : 'take';
+    return { type: 'concede', choices, requireSwap: false };
+  }
+
+  // 2 closed collisions: check if offering a 1-for-1 trade (Give lower-cost point to Take higher-gain point) is favorable!
+  const [e0, e1] = evals;
+  const trade0For1 = e1.gainTake - e0.costGive; // Give e0, Take e1
+  const trade1For0 = e0.gainTake - e1.costGive; // Give e1, Take e0
+  const minNet = level === 'casual' ? -1.5 : -0.25;
+
+  if (trade0For1 >= trade1For0 && trade0For1 >= minNet && e0.costGive < 6.0) {
+    choices[e0.key] = 'give';
+    choices[e1.key] = 'take';
+    return { type: 'concede', choices, requireSwap: true };
+  }
+  if (trade1For0 > trade0For1 && trade1For0 >= minNet && e1.costGive < 6.0) {
+    choices[e0.key] = 'take';
+    choices[e1.key] = 'give';
+    return { type: 'concede', choices, requireSwap: true };
+  }
+  choices[e0.key] = 'take';
+  choices[e1.key] = 'take';
+  return { type: 'concede', choices, requireSwap: false };
+}
+
 function evaluateBotReopenDecision(game, botColor, x, y, levelOverride) {
   const p = game.get(x, y);
-  if (!p || p.type !== T_COLLISION || p.strikes !== 2) return { accept: false, reason: '' };
+  if (!p || !game.isClosedCollision(p)) return { accept: false, reason: '' };
   const level = levelOverride || (typeof ui === 'object' && ui && ui.botLevel) || 'strong';
   const info = analyzeBoardForBot(game);
 
@@ -2279,8 +2911,16 @@ function evaluateBotReopenDecision(game, botColor, x, y, levelOverride) {
 function snapshotGame(game) {
   return {
     size: game.size,
+    ruleMode: game.ruleMode || MODE_KO3,
     turn: game.turn,
-    board: game.board.map(row => row.map(p => ({type: p.type, strikes: p.strikes}))),
+    subPhase: game.subPhase || 'play',
+    phaseSeq: game.phaseSeq || 0,
+    reopenCooldown: game.reopenCooldown || 0,
+    board: game.board.map(row => row.map(p => ({
+      type: p.type,
+      strikes: p.strikes,
+      cooldownUntilTurn: p.cooldownUntilTurn || 0
+    }))),
     captures: {...game.captures},
     scoringPhase: Boolean(game.scoringPhase),
     deadKeys: Array.isArray(game.deadKeys) ? [...game.deadKeys] : [],
@@ -2293,8 +2933,16 @@ function restoreGame(game, s) {
   if (s.size && s.size !== game.size) {
     game.size = s.size;
   }
+  game.ruleMode = normalizeRuleMode(s.ruleMode || game.ruleMode);
   game.turn = s.turn;
-  game.board = s.board.map(row => row.map(p => ({type: p.type, strikes: p.strikes})));
+  game.subPhase = s.subPhase || (s.scoringPhase ? 'scoring' : 'play');
+  game.phaseSeq = s.phaseSeq || 0;
+  game.reopenCooldown = s.reopenCooldown || 0;
+  game.board = s.board.map(row => row.map(p => ({
+    type: p.type,
+    strikes: p.strikes,
+    cooldownUntilTurn: p.cooldownUntilTurn || 0
+  })));
   game.captures = {...s.captures};
   game.scoringPhase = Boolean(s.scoringPhase);
   game.deadKeys = Array.isArray(s.deadKeys) ? [...s.deadKeys] : [];
@@ -2302,8 +2950,8 @@ function restoreGame(game, s) {
   game.resignedBy = s.resignedBy || null;
 }
 
-function rebuildHistoryFromCompactMoves(size, compactMoves) {
-  const g = new Game(size);
+function rebuildHistoryFromCompactMoves(size, compactMoves, ruleMode) {
+  const g = new Game(size, ruleMode);
   const out = [];
   if (!Array.isArray(compactMoves)) return out;
   for (const item of compactMoves) {
@@ -2311,21 +2959,22 @@ function rebuildHistoryFromCompactMoves(size, compactMoves) {
     if (Array.isArray(item.freed)) {
       for (const pt of item.freed) {
         const cell = g.get(pt.x, pt.y);
-        if (cell) { cell.type = T_EMPTY; cell.strikes = 0; }
+        if (cell) { cell.type = T_EMPTY; cell.strikes = 0; cell.cooldownUntilTurn = 0; }
       }
     }
     const turnNum = item.turn || g.turn;
+    const beforeSub = g.subPhase;
     const before = snapshotGame(g);
     const result = g.resolve(item.blackMove, item.whiteMove);
-    g.turn++;
+    if (beforeSub === 'play') g.turn++;
     const after = snapshotGame(g);
     out.push({
       turn: turnNum,
       freed: Array.isArray(item.freed) ? item.freed : [],
       before,
       after,
-      blackMove: {...item.blackMove},
-      whiteMove: {...item.whiteMove},
+      blackMove: sanitizeCommitmentAction(item.blackMove),
+      whiteMove: sanitizeCommitmentAction(item.whiteMove),
       result
     });
   }
@@ -2353,6 +3002,18 @@ const ui = {
     const saved = safeGetStorage('tongbu_bot_level');
     return (saved === 'casual' || saved === 'tactical' || saved === 'strong') ? saved : 'strong';
   })(),
+
+  ruleMode: (function() {
+    const saved = safeGetStorage('tongbu_rule_mode');
+    return saved === MODE_PERIODIC3 ? MODE_PERIODIC3 : MODE_KO3;
+  })(),
+
+  // Per-seat draft state for Mode 1 Final Closed-Collision Concession
+  concedeDrafts: {
+    sig: '',
+    black: { choices: {}, requireSwap: true },
+    white: { choices: {}, requireSwap: true }
+  },
 
   // Debug Room live area scoreboard option (off by default, like real Go)
   debugLiveScore: false,
@@ -2401,6 +3062,29 @@ function getFirebaseUrl() {
   if (stored === 'P2P') return '';
   const raw = (stored || DEFAULT_FIREBASE_DB_URL || '').trim();
   return raw.replace(/\/+$/, '');
+}
+
+function ensureConcedeDraftForColor(game, color) {
+  const closed = game ? game.listClosedCollisions() : [];
+  const sig = `${game ? game.turn : 0}:${closed.map(c => `${c.x},${c.y}`).join('|')}`;
+  if (ui.concedeDrafts.sig !== sig) {
+    const makeFresh = () => {
+      const ch = {};
+      for (const c of closed) ch[`${c.x},${c.y}`] = 'take';
+      return { choices: ch, requireSwap: true };
+    };
+    ui.concedeDrafts = { sig, black: makeFresh(), white: makeFresh() };
+  }
+  return ui.concedeDrafts[color === T_WHITE ? 'white' : 'black'];
+}
+
+function getSelectedRuleMode() {
+  const el = document.getElementById('collision-mode-select');
+  return normalizeRuleMode(el ? el.value : ui.ruleMode);
+}
+
+function formatRuleModeShort(m) {
+  return m === MODE_PERIODIC3 ? 'Mode 2: 3+ Auto-Reopen' : 'Mode 1: 3-Strike Ko';
 }
 
 function resetTurnCommits() {
@@ -2502,7 +3186,7 @@ function drawStone(c, cx, cy, r, black) {
   paintVectorStone(c, cx, cy, r, black);
 }
 
-function drawOpenCollision(c, cx, cy, r) {
+function drawOpenCollision(c, cx, cy, r, strikes, showStrikeNum) {
   c.fillStyle = '#fff4d9';
   c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
   c.strokeStyle = '#d00'; c.lineWidth = 2;
@@ -2510,9 +3194,25 @@ function drawOpenCollision(c, cx, cy, r) {
   c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
   c.setLineDash([]);
   c.fillStyle = '#d00';
-  c.font = `bold ${r * 0.9}px system-ui, sans-serif`;
+  const label = (showStrikeNum && strikes > 1) ? `?${strikes}` : '?';
+  c.font = `bold ${r * (label.length > 1 ? 0.72 : 0.9)}px system-ui, sans-serif`;
   c.textAlign = 'center'; c.textBaseline = 'middle';
-  c.fillText('?', cx, cy + r * 0.05);
+  c.fillText(label, cx, cy + r * 0.05);
+}
+
+function drawCooldownCollision(c, cx, cy, r, strikes) {
+  c.save();
+  c.fillStyle = '#e8edff';
+  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#3730a3'; c.lineWidth = 2;
+  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
+  const sq = r * 0.92;
+  c.strokeRect(cx - sq * 0.5, cy - sq * 0.5, sq, sq);
+  c.fillStyle = '#312e81';
+  c.font = `bold ${r * 0.72}px system-ui, sans-serif`;
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(String(strikes || 1), cx, cy + r * 0.05);
+  c.restore();
 }
 
 function drawClosedCollision(c, cx, cy, r) {
@@ -2595,8 +3295,16 @@ function renderBoardCore(c, width, size, board, padding, pixels, cell, scoringOp
           drawStone(c, cx, cy, r, p.type === T_BLACK);
         }
       } else if (p.type === T_COLLISION) {
-        if (p.strikes === 1) drawOpenCollision(c, cx, cy, r);
-        else drawClosedCollision(c, cx, cy, r);
+        const mode = (scoringOpts && scoringOpts.ruleMode) || (ui.game ? ui.game.ruleMode : MODE_KO3);
+        const turnNow = (scoringOpts && scoringOpts.turn) || (ui.game ? ui.game.turn : 1);
+        const target = mode === MODE_KO3 ? 3 : 2;
+        if (p.strikes >= target) {
+          drawClosedCollision(c, cx, cy, r);
+        } else if (mode === MODE_KO3 && (p.cooldownUntilTurn || 0) > turnNow) {
+          drawCooldownCollision(c, cx, cy, r, p.strikes);
+        } else {
+          drawOpenCollision(c, cx, cy, r, p.strikes, mode === MODE_KO3);
+        }
       } else if (p.type === T_NEUTRAL) drawNeutral(c, cx, cy, r);
     }
   }
@@ -2665,8 +3373,39 @@ function canToggleScoringStones() {
   return true;
 }
 
+function isSeatLockedForCurrentAction(color) {
+  if (!ui.game) return false;
+  const c = ui.online.commits[color];
+  return Boolean(c && c.actionKey === ui.game.actionKey());
+}
+
+function canPickMandatoryReopen() {
+  if (!ui.game || ui.game.gameOver || ui.game.scoringPhase) return false;
+  if (ui.game.subPhase !== 'reopen-pick') return false;
+  if (ui.mode === 'hotseat') return ui.phase === 'black-pick' || ui.phase === 'white-pick';
+  if (ui.mode === 'bot') return !ui.online.proposal;
+  if (ui.mode === 'online') {
+    if (!ui.online.active || !ui.online.connected || ui.online.proposal) return false;
+    return !isSeatLockedForCurrentAction(ui.online.myColor);
+  }
+  return false;
+}
+
+function canSubmitConcession() {
+  if (!ui.game || ui.game.gameOver || ui.game.scoringPhase) return false;
+  if (ui.game.subPhase !== 'concede-pick') return false;
+  if (ui.mode === 'hotseat') return ui.phase === 'black-pick' || ui.phase === 'white-pick';
+  if (ui.mode === 'bot') return !ui.online.proposal;
+  if (ui.mode === 'online') {
+    if (!ui.online.active || !ui.online.connected || ui.online.proposal) return false;
+    return !isSeatLockedForCurrentAction(ui.online.myColor);
+  }
+  return false;
+}
+
 function canCurrentlyPickPoint() {
   if (!ui.game || ui.game.gameOver || ui.game.scoringPhase) return false;
+  if (ui.game.subPhase !== 'play') return false;
   if (ui.mode === 'hotseat') {
     return ui.phase === 'black-pick' || ui.phase === 'white-pick';
   }
@@ -2676,9 +3415,7 @@ function canCurrentlyPickPoint() {
   if (ui.mode === 'online') {
     if (!ui.online.active || !ui.online.connected) return false;
     if (ui.online.proposal) return false;
-    const myCol = ui.online.myColor;
-    const myCommit = ui.online.commits[myCol];
-    return !(myCommit && myCommit.turn === ui.game.turn);
+    return !isSeatLockedForCurrentAction(ui.online.myColor);
   }
   return false;
 }
@@ -2694,14 +3431,12 @@ function drawBoard() {
   if (cellSize === 0 || canvasCssWidth === 0) return;
   const w = canvasCssWidth;
   const showScoredOverlay = Boolean(ui.game.scoringPhase || (ui.game.gameOver && !ui.game.resignedBy));
-  let scoringOpts = null;
+  let scoringOpts = { ruleMode: ui.game.ruleMode, turn: ui.game.turn };
   if (showScoredOverlay) {
     const sc = ui.game.score();
-    scoringOpts = {
-      deadSet: new Set(ui.game.deadKeys || []),
-      blackTerrPts: sc.blackTerrPts,
-      whiteTerrPts: sc.whiteTerrPts
-    };
+    scoringOpts.deadSet = new Set(ui.game.deadKeys || []);
+    scoringOpts.blackTerrPts = sc.blackTerrPts;
+    scoringOpts.whiteTerrPts = sc.whiteTerrPts;
   }
   renderBoardCore(ctx, w, ui.game.size, ui.game.board, boardPadding, boardPixels, cellSize, scoringOpts);
   const r = cellSize * 0.45;
@@ -2742,31 +3477,58 @@ function drawBoard() {
     }
   }
 
-  // Show locked-in move indicator on YOUR device only
+  // Highlight selectable closed collisions during Mode 2 Mandatory Reopen or Mode 1 Final Concession
+  if (ui.game.subPhase === 'reopen-pick' || ui.game.subPhase === 'concede-pick') {
+    const closed = ui.game.listClosedCollisions();
+    ctx.save();
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([4, 3]);
+    for (const c of closed) {
+      ctx.beginPath();
+      ctx.arc(boardPadding + c.x * cellSize, boardPadding + c.y * cellSize, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Show locked-in move / reopen indicator on YOUR device only
   if (ui.mode === 'online' && ui.online.active) {
     const myCol = ui.online.myColor;
     const sec = ui.online.localSecrets[myCol];
-    if (sec && sec.turn === ui.game.turn && sec.move.type === 'place') {
-      const cx = boardPadding + sec.move.x * cellSize;
-      const cy = boardPadding + sec.move.y * cellSize;
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      drawStone(ctx, cx, cy, r, myCol === T_BLACK);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#1a6a2a';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+    if (sec && sec.actionKey === ui.game.actionKey()) {
+      if (sec.move.type === 'place') {
+        const cx = boardPadding + sec.move.x * cellSize;
+        const cy = boardPadding + sec.move.y * cellSize;
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        drawStone(ctx, cx, cy, r, myCol === T_BLACK);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#1a6a2a';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (sec.move.type === 'reopen') {
+        const cx = boardPadding + sec.move.x * cellSize;
+        const cy = boardPadding + sec.move.y * cellSize;
+        ctx.save();
+        ctx.strokeStyle = '#1a6a2a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
-  if (ui.previewPoint && canCurrentlyPickPoint()) {
+  if (ui.previewPoint && (canCurrentlyPickPoint() || canPickMandatoryReopen())) {
     const {x, y} = ui.previewPoint;
-    ctx.strokeStyle = '#0a7';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = canPickMandatoryReopen() ? '#d97706' : '#0a7';
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.arc(boardPadding + x * cellSize, boardPadding + y * cellSize, r + 4, 0, Math.PI * 2);
     ctx.stroke();
@@ -2814,7 +3576,7 @@ function drawBoard() {
 }
 
 function isPlayable(p) {
-  return p.type === T_EMPTY || (p.type === T_COLLISION && p.strikes === 1);
+  return ui.game ? ui.game.isPlayablePoint(p) : (p.type === T_EMPTY || (p.type === T_COLLISION && p.strikes === 1));
 }
 
 // ===== Board Input =====
@@ -2833,7 +3595,8 @@ function getBoardCoords(clientX, clientY) {
 
 canvas.addEventListener('mousemove', (e) => {
   const scoringToggle = canToggleScoringStones();
-  if (!canCurrentlyPickPoint() && !scoringToggle) {
+  const reopenPick = canPickMandatoryReopen();
+  if (!canCurrentlyPickPoint() && !scoringToggle && !reopenPick) {
     canvas.classList.remove('scoring-pointer');
     if (ui.hoveredPoint) { ui.hoveredPoint = null; drawBoard(); }
     return;
@@ -2842,6 +3605,9 @@ canvas.addEventListener('mousemove', (e) => {
   if (scoringToggle) {
     const onStone = Boolean(coords && (ui.game.board[coords.y][coords.x].type === T_BLACK || ui.game.board[coords.y][coords.x].type === T_WHITE));
     canvas.classList.toggle('scoring-pointer', onStone);
+  } else if (reopenPick) {
+    const onClosed = Boolean(coords && ui.game.isClosedCollision(ui.game.board[coords.y][coords.x]));
+    canvas.classList.toggle('scoring-pointer', onClosed);
   } else {
     canvas.classList.remove('scoring-pointer');
   }
@@ -2884,6 +3650,38 @@ function handleClick(clientX, clientY) {
     }
     return;
   }
+  if (canPickMandatoryReopen()) {
+    const coords = getBoardCoords(clientX, clientY);
+    if (!coords) return;
+    const p = ui.game.board[coords.y][coords.x];
+    if (!ui.game.isClosedCollision(p)) {
+      showToast('Tap one of the closed collisions (X) to reopen.');
+      return;
+    }
+    ui.previewPoint = (ui.previewPoint && ui.previewPoint.x === coords.x && ui.previewPoint.y === coords.y) ? null : coords;
+    drawBoard();
+    updateUI();
+    return;
+  }
+
+  if (canSubmitConcession()) {
+    const coords = getBoardCoords(clientX, clientY);
+    if (!coords) return;
+    const p = ui.game.board[coords.y][coords.x];
+    if (ui.game.isClosedCollision(p)) {
+      const col = getActivePickingColor();
+      const draft = ensureConcedeDraftForColor(ui.game, col);
+      const k = `${coords.x},${coords.y}`;
+      draft.choices[k] = draft.choices[k] === 'give' ? 'take' : 'give';
+      sfx.play('stone');
+      updateUI();
+      drawBoard();
+    } else {
+      showToast('Use the Final Concession controls below (or tap a remaining X) to choose Take or Give.');
+    }
+    return;
+  }
+
   if (!canCurrentlyPickPoint()) {
     if (ui.mode === 'online' && !ui.online.active) {
       showToast('Create or join an online room above (or switch to Practice vs. Bot).');
@@ -2903,9 +3701,15 @@ function handleClick(clientX, clientY) {
   const p = ui.game.board[coords.y][coords.x];
   if (!isPlayable(p)) {
     const cName = coordName(coords.x, coords.y);
-    showToast(p.type === T_COLLISION
-      ? `${cName} is a closed collision — tap Reopen on ${cName} to propose reopening it.`
-      : 'That point is not playable.');
+    if (ui.game.isCooldownCollision(p)) {
+      showToast(`${cName} is on 1-turn collision cooldown (strike ${p.strikes} of 3 — playable next turn).`);
+    } else if (ui.game.isClosedCollision(p)) {
+      showToast(ui.game.ruleMode === MODE_KO3
+        ? `${cName} is a closed collision (3 strikes) — closed collisions resolve after a simultaneous pass.`
+        : `${cName} is a closed collision — when 3+ exist, players pick one to reopen every 3 turns.`);
+    } else {
+      showToast('That point is not playable.');
+    }
     return;
   }
   if (ui.game.isSelfCapture(getActivePickingColor(), coords.x, coords.y)) {
@@ -2919,7 +3723,7 @@ function handleClick(clientX, clientY) {
 
 canvas.addEventListener('click', (e) => handleClick(e.clientX, e.clientY));
 canvas.addEventListener('touchend', (e) => {
-  if (!canCurrentlyPickPoint() && !canToggleScoringStones()) return;
+  if (!canCurrentlyPickPoint() && !canToggleScoringStones() && !canPickMandatoryReopen() && !canSubmitConcession()) return;
   e.preventDefault();
   const touch = e.changedTouches[0];
   handleClick(touch.clientX, touch.clientY);
@@ -2928,8 +3732,10 @@ canvas.addEventListener('touchend', (e) => {
 // ===== Shared Turn Application & Audio Feedback =====
 function playResultSound(result) {
   if (!result) return;
-  if (result.type === 'collision-open' || result.type === 'collision-closed') {
+  if (result.type === 'collision-open' || result.type === 'collision-cooldown' || result.type === 'collision-closed') {
     sfx.play('collision');
+  } else if (result.type === 'mass-reopen' || result.type === 'mandatory-reopen') {
+    sfx.play('proposal');
   } else if (result.captured && result.captured.length > 0) {
     sfx.play('capture');
   } else {
@@ -2939,25 +3745,28 @@ function playResultSound(result) {
 
 function recordAndAdvanceTurn(bMove, wMove) {
   const turnNumber = ui.game.turn;
+  const beforeSub = ui.game.subPhase;
   const freedCopy = Array.isArray(ui.freedThisTurn) ? ui.freedThisTurn.map(pt => ({x: pt.x, y: pt.y})) : [];
   const before = snapshotGame(ui.game);
-  const result = ui.game.resolve(bMove, wMove);
-  ui.game.turn++;
+  const cleanB = sanitizeCommitmentAction(bMove);
+  const cleanW = sanitizeCommitmentAction(wMove);
+  const result = ui.game.resolve(cleanB, cleanW);
+  if (beforeSub === 'play') ui.game.turn++;
   const after = snapshotGame(ui.game);
   ui.history.push({
     turn: turnNumber,
     freed: freedCopy,
     before,
     after,
-    blackMove: {...bMove},
-    whiteMove: {...wMove},
+    blackMove: cleanB,
+    whiteMove: cleanW,
     result
   });
   ui.compactMoves.push({
     turn: turnNumber,
     freed: freedCopy,
-    blackMove: {...bMove},
-    whiteMove: {...wMove}
+    blackMove: cleanB,
+    whiteMove: cleanW
   });
   ui.freedThisTurn = [];
   ui.lastResult = result;
@@ -2983,7 +3792,8 @@ function clearRoomQueryParam() {
 function resetBoardStateClean() {
   const sizeEl = document.getElementById('size-select');
   const size = (sizeEl && parseInt(sizeEl.value, 10)) || (ui.game ? ui.game.size : 9);
-  ui.game = new Game(size);
+  ui.ruleMode = getSelectedRuleMode();
+  ui.game = new Game(size, ui.ruleMode);
   ui.blackMove = null;
   ui.whiteMove = null;
   ui.previewPoint = null;
@@ -3085,6 +3895,7 @@ function getInviteUrl(code) {
 function startOnlineRoom(isHost, requestedCode) {
   teardownOnlineSession(true);
   const size = parseInt(document.getElementById('size-select').value, 10) || 9;
+  ui.ruleMode = getSelectedRuleMode();
   const colorChoice = document.getElementById('host-color-select').value;
   let hostColor = T_BLACK;
   if (colorChoice === 'white') hostColor = T_WHITE;
@@ -3127,7 +3938,7 @@ function startPeerJsRoom(isHost, code, size, hostColor, retryCount) {
   ui.online.statusText = isHost ? 'Waiting for opponent…' : `Joining ${code}…`;
 
   if (isHost) {
-    ui.game = new Game(size);
+    ui.game = new Game(size, ui.ruleMode);
     ui.history = [];
     ui.compactMoves = [];
     ui.freedThisTurn = [];
@@ -3209,6 +4020,7 @@ function bindPeerConnection(conn) {
       sendNetMessage({
         type: 'welcome',
         size: ui.game.size,
+        ruleMode: ui.game.ruleMode,
         guestColor,
         snapshot: snapshotGame(ui.game),
         compactMoves: ui.compactMoves,
@@ -3301,6 +4113,7 @@ function handlePeerMessage(msg) {
         sendNetMessage({
           type: 'welcome',
           size: ui.game.size,
+          ruleMode: ui.game.ruleMode,
           guestColor,
           snapshot: snapshotGame(ui.game),
           compactMoves: ui.compactMoves,
@@ -3318,12 +4131,14 @@ function handlePeerMessage(msg) {
       ui.online.myColor = msg.guestColor || T_WHITE;
       ui.online.connected = true;
       ui.online.statusText = 'Connected (P2P)';
+      ui.ruleMode = normalizeRuleMode(msg.ruleMode || (msg.snapshot && msg.snapshot.ruleMode));
       document.getElementById('size-select').value = String(msg.size);
-      ui.game = new Game(msg.size);
+      document.getElementById('collision-mode-select').value = ui.ruleMode;
+      ui.game = new Game(msg.size, ui.ruleMode);
       ui.compactMoves = Array.isArray(msg.compactMoves) ? msg.compactMoves : [];
       ui.freedThisTurn = Array.isArray(msg.freedThisTurn) ? msg.freedThisTurn : [];
       ui.history = ui.compactMoves.length > 0
-        ? rebuildHistoryFromCompactMoves(msg.size, ui.compactMoves)
+        ? rebuildHistoryFromCompactMoves(msg.size, ui.compactMoves, ui.ruleMode)
         : (Array.isArray(msg.history) ? msg.history : []);
       restoreGame(ui.game, msg.snapshot);
       ui.lastResult = msg.lastResult || null;
@@ -3340,8 +4155,8 @@ function handlePeerMessage(msg) {
       break;
 
     case 'commit':
-      if (msg.turn === ui.game.turn && (msg.color === T_BLACK || msg.color === T_WHITE)) {
-        ui.online.commits[msg.color] = { turn: msg.turn, hash: msg.hash };
+      if ((msg.actionKey || '') === ui.game.actionKey() && (msg.color === T_BLACK || msg.color === T_WHITE)) {
+        ui.online.commits[msg.color] = { turn: msg.turn, actionKey: msg.actionKey, hash: msg.hash };
         sfx.play('lock');
         checkCommitRevealProgress();
         updateUI();
@@ -3350,13 +4165,13 @@ function handlePeerMessage(msg) {
       break;
 
     case 'reveal':
-      if (msg.turn === ui.game.turn && (msg.color === T_BLACK || msg.color === T_WHITE)) {
+      if ((msg.actionKey || '') === ui.game.actionKey() && (msg.color === T_BLACK || msg.color === T_WHITE)) {
         const committed = ui.online.commits[msg.color];
         if (!committed || !verifyMoveCommitment(msg.move, msg.nonce, committed.hash)) {
           showToast('Commitment verification mismatch — turn aborted.');
           return;
         }
-        ui.online.reveals[msg.color] = { turn: msg.turn, move: msg.move, nonce: msg.nonce };
+        ui.online.reveals[msg.color] = { turn: msg.turn, actionKey: msg.actionKey, move: msg.move, nonce: msg.nonce };
         checkCommitRevealProgress();
         updateUI();
         drawBoard();
@@ -3440,9 +4255,10 @@ function handlePeerMessage(msg) {
 function startSimulatedOnlineRoom() {
   teardownOnlineSession(true);
   const size = parseInt(document.getElementById('size-select').value, 10) || 9;
+  ui.ruleMode = getSelectedRuleMode();
   ui.mode = 'online';
   syncModeTabs();
-  ui.game = new Game(size);
+  ui.game = new Game(size, ui.ruleMode);
   ui.history = [];
   ui.compactMoves = [];
   ui.freedThisTurn = [];
@@ -3505,7 +4321,7 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
   const roomUrl = `${fbUrl}/tongbu_rooms/${code}`;
 
   if (isHost) {
-    ui.game = new Game(size);
+    ui.game = new Game(size, ui.ruleMode);
     ui.history = [];
     ui.compactMoves = [];
     ui.freedThisTurn = [];
@@ -3523,6 +4339,7 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
         hostColor,
         guestColor,
         size,
+        ruleMode: ui.game.ruleMode,
         stateSeq: 1,
         turnResetSeq: 0,
         turn: 1,
@@ -3587,12 +4404,14 @@ async function startFirebaseRoom(fbUrl, isHost, code, size, hostColor) {
       ui.online.connected = true;
       ui.online.statusText = 'Connected (Cloud)';
     }
+    ui.ruleMode = normalizeRuleMode(syncNode.ruleMode || (stateNode.snapshot && stateNode.snapshot.ruleMode));
     document.getElementById('size-select').value = String(syncNode.size);
-    ui.game = new Game(syncNode.size);
+    document.getElementById('collision-mode-select').value = ui.ruleMode;
+    ui.game = new Game(syncNode.size, ui.ruleMode);
     ui.compactMoves = Array.isArray(stateNode.compactMoves) ? stateNode.compactMoves : [];
     ui.freedThisTurn = Array.isArray(stateNode.freedThisTurn) ? stateNode.freedThisTurn : [];
     ui.history = ui.compactMoves.length > 0
-      ? rebuildHistoryFromCompactMoves(syncNode.size, ui.compactMoves)
+      ? rebuildHistoryFromCompactMoves(syncNode.size, ui.compactMoves, ui.ruleMode)
       : (Array.isArray(stateNode.history) ? stateNode.history : []);
     restoreGame(ui.game, stateNode.snapshot);
     ui.lastResult = stateNode.lastResult || null;
@@ -3627,12 +4446,12 @@ async function pushFirebaseMessage(msg) {
 
   if (msg.type === 'commit') {
     await fbRequest(`${roomUrl}/sync/seats/${myCol}.json`, 'PUT', {
-      turn: msg.turn, hash: msg.hash, move: null, nonce: null, at: Date.now()
+      turn: msg.turn, actionKey: msg.actionKey, hash: msg.hash, move: null, nonce: null, at: Date.now()
     });
   } else if (msg.type === 'reveal') {
     const c = ui.online.commits[myCol];
     await fbRequest(`${roomUrl}/sync/seats/${myCol}.json`, 'PUT', {
-      turn: msg.turn, hash: c ? c.hash : '', move: msg.move, nonce: msg.nonce, at: Date.now()
+      turn: msg.turn, actionKey: msg.actionKey, hash: c ? c.hash : '', move: msg.move, nonce: msg.nonce, at: Date.now()
     });
   } else if (msg.type === 'propose') {
     await fbRequest(`${roomUrl}/sync/proposal.json`, 'PUT', { ...msg.proposal, status: 'pending' });
@@ -3685,6 +4504,9 @@ async function syncFirebaseAuthoritativeMeta() {
   } : null;
   await fbRequest(`${roomUrl}/sync.json`, 'PATCH', {
     size: ui.game.size,
+    ruleMode: ui.game.ruleMode,
+    subPhase: ui.game.subPhase,
+    phaseSeq: ui.game.phaseSeq || 0,
     stateSeq: ui.online.stateSeq,
     turnResetSeq: ui.online.turnResetSeq || 0,
     turn: ui.game.turn,
@@ -3761,18 +4583,21 @@ async function pollFirebaseRoom(fbUrl, code) {
       const sr = await fbRequest(`${fbUrl}/tongbu_rooms/${code}/state.json`, 'GET');
       if (sr.ok && sr.data && sr.data.snapshot) {
         const st = sr.data;
-        const prevTurn = ui.game.turn;
+        const prevKey = ui.game.actionKey();
         const wasOver = ui.game.gameOver;
         ui.online.stateSeq = sync.stateSeq;
         ui.online.awaitingStateSeq = 0;
+        const nextMode = normalizeRuleMode(sync.ruleMode || (st.snapshot && st.snapshot.ruleMode));
+        ui.ruleMode = nextMode;
+        document.getElementById('collision-mode-select').value = nextMode;
         if (sync.size !== ui.game.size) {
           document.getElementById('size-select').value = String(sync.size);
-          ui.game = new Game(sync.size);
+          ui.game = new Game(sync.size, nextMode);
           layoutCanvas();
         }
         ui.compactMoves = Array.isArray(st.compactMoves) ? st.compactMoves : [];
         ui.freedThisTurn = Array.isArray(st.freedThisTurn) ? st.freedThisTurn : [];
-        ui.history = rebuildHistoryFromCompactMoves(sync.size, ui.compactMoves);
+        ui.history = rebuildHistoryFromCompactMoves(sync.size, ui.compactMoves, nextMode);
         restoreGame(ui.game, st.snapshot);
         ui.lastResult = st.lastResult || null;
         ui.turnStartSnapshot = snapshotGame(ui.game);
@@ -3782,7 +4607,7 @@ async function pollFirebaseRoom(fbUrl, code) {
         if (!wasOver && ui.game.resignedBy) {
           sfx.play('resign');
           showToast(`${ui.game.resignedBy === T_BLACK ? 'Black' : 'White'} resigned — ${ui.game.resignedBy === T_BLACK ? 'White' : 'Black'} wins!`);
-        } else if (ui.game.turn !== prevTurn && ui.lastResult) {
+        } else if (ui.game.actionKey() !== prevKey && ui.lastResult) {
           playResultSound(ui.lastResult);
         }
         forceRender = true;
@@ -3814,14 +4639,16 @@ async function pollFirebaseRoom(fbUrl, code) {
       ui.online.proposal = null;
     }
 
-    // Sync seat commits & reveals (clearing local commits if seats were reset)
+    // Sync seat commits & reveals keyed by exact actionKey (turn + subPhase + phaseSeq)
     const turn = ui.game.turn;
+    const actKey = ui.game.actionKey();
     for (const col of [T_BLACK, T_WHITE]) {
       const s = seats && seats[col];
-      if (s && s.turn === turn && s.hash) {
-        ui.online.commits[col] = { turn, hash: s.hash };
+      const matchesKey = s && (s.actionKey ? s.actionKey === actKey : s.turn === turn);
+      if (matchesKey && s.hash) {
+        ui.online.commits[col] = { turn, actionKey: actKey, hash: s.hash };
         if (s.move && s.nonce && verifyMoveCommitment(s.move, s.nonce, s.hash)) {
-          ui.online.reveals[col] = { turn, move: s.move, nonce: s.nonce };
+          ui.online.reveals[col] = { turn, actionKey: actKey, move: s.move, nonce: s.nonce };
         }
       } else {
         ui.online.commits[col] = null;
@@ -3872,15 +4699,15 @@ async function pollFirebaseRoom(fbUrl, code) {
       const bC = ui.online.commits.black, wC = ui.online.commits.white;
       const myCol = ui.online.myColor;
       const mySec = ui.online.localSecrets[myCol];
-      if (bC && wC && bC.turn === turn && wC.turn === turn && mySec && mySec.turn === turn) {
+      if (bC && wC && bC.actionKey === actKey && wC.actionKey === actKey && mySec && mySec.actionKey === actKey) {
         if (!ui.online.reveals[myCol]) {
-          ui.online.reveals[myCol] = { turn, move: mySec.move, nonce: mySec.nonce };
-          await pushFirebaseMessage({ type: 'reveal', turn, color: myCol, move: mySec.move, nonce: mySec.nonce });
+          ui.online.reveals[myCol] = { turn, actionKey: actKey, move: mySec.move, nonce: mySec.nonce };
+          await pushFirebaseMessage({ type: 'reveal', turn, actionKey: actKey, color: myCol, move: mySec.move, nonce: mySec.nonce });
         }
       }
 
       const bR = ui.online.reveals.black, wR = ui.online.reveals.white;
-      if (ui.online.isHost && bR && wR && bR.turn === turn && wR.turn === turn) {
+      if (ui.online.isHost && bR && wR && bR.actionKey === actKey && wR.actionKey === actKey) {
         recordAndAdvanceTurn(bR.move, wR.move);
         await syncFirebaseAuthoritativeMeta();
         forceRender = true;
@@ -3891,7 +4718,7 @@ async function pollFirebaseRoom(fbUrl, code) {
     const fp = [
       ui.online.stateSeq,
       ui.online.connected ? 1 : 0,
-      ui.game.turn,
+      ui.game.actionKey(),
       ui.game.scoringPhase ? 1 : 0,
       (ui.game.deadKeys || []).join(','),
       ui.online.scoringAgree.black ? 1 : 0,
@@ -3922,16 +4749,17 @@ function lockInOnlineMove(moveObj) {
     return;
   }
   const turn = ui.game.turn;
+  const actionKey = ui.game.actionKey();
   const myCol = ui.online.myColor;
-  if (ui.online.commits[myCol] && ui.online.commits[myCol].turn === turn) return;
+  if (ui.online.commits[myCol] && ui.online.commits[myCol].actionKey === actionKey) return;
 
   const pkg = makeMoveCommitment(moveObj);
-  ui.online.localSecrets[myCol] = { turn, move: pkg.move, nonce: pkg.nonce, hash: pkg.hash };
-  ui.online.commits[myCol] = { turn, hash: pkg.hash };
+  ui.online.localSecrets[myCol] = { turn, actionKey, move: pkg.move, nonce: pkg.nonce, hash: pkg.hash };
+  ui.online.commits[myCol] = { turn, actionKey, hash: pkg.hash };
   ui.previewPoint = null;
   sfx.play('lock');
 
-  sendNetMessage({ type: 'commit', turn, color: myCol, hash: pkg.hash });
+  sendNetMessage({ type: 'commit', turn, actionKey, color: myCol, hash: pkg.hash });
   checkCommitRevealProgress();
   updateUI();
   drawBoard();
@@ -3941,15 +4769,15 @@ function checkCommitRevealProgress() {
   if (!ui.online.active || ui.online.transport === 'firebase') return;
   if (ui.online.proposal || ui.game.gameOver) return;
   const turn = ui.game.turn;
+  const actionKey = ui.game.actionKey();
   const bC = ui.online.commits.black;
   const wC = ui.online.commits.white;
-  if (!bC || !wC || bC.turn !== turn || wC.turn !== turn) return;
+  if (!bC || !wC || bC.actionKey !== actionKey || wC.actionKey !== actionKey) return;
 
-  // Both committed! Reveal local secrets
   if (ui.online.transport === 'sim') {
     const bSec = ui.online.localSecrets.black;
     const wSec = ui.online.localSecrets.white;
-    if (bSec && wSec && bSec.turn === turn && wSec.turn === turn) {
+    if (bSec && wSec && bSec.actionKey === actionKey && wSec.actionKey === actionKey) {
       recordAndAdvanceTurn(bSec.move, wSec.move);
     }
     return;
@@ -3957,14 +4785,14 @@ function checkCommitRevealProgress() {
 
   const myCol = ui.online.myColor;
   const mySec = ui.online.localSecrets[myCol];
-  if (mySec && mySec.turn === turn && (!ui.online.reveals[myCol] || ui.online.reveals[myCol].turn !== turn)) {
-    ui.online.reveals[myCol] = { turn, move: mySec.move, nonce: mySec.nonce };
-    sendNetMessage({ type: 'reveal', turn, color: myCol, move: mySec.move, nonce: mySec.nonce });
+  if (mySec && mySec.actionKey === actionKey && (!ui.online.reveals[myCol] || ui.online.reveals[myCol].actionKey !== actionKey)) {
+    ui.online.reveals[myCol] = { turn, actionKey, move: mySec.move, nonce: mySec.nonce };
+    sendNetMessage({ type: 'reveal', turn, actionKey, color: myCol, move: mySec.move, nonce: mySec.nonce });
   }
 
   const bR = ui.online.reveals.black;
   const wR = ui.online.reveals.white;
-  if (bR && wR && bR.turn === turn && wR.turn === turn) {
+  if (bR && wR && bR.actionKey === actionKey && wR.actionKey === actionKey) {
     recordAndAdvanceTurn(bR.move, wR.move);
   }
 }
@@ -4082,6 +4910,8 @@ function onlineConfirmScore(bothSeatsDebug) {
 
 function onlineResumeFromScoring() {
   if (!ui.game || !ui.game.scoringPhase) return;
+  ui.game.subPhase = 'play';
+  ui.game.phaseSeq = (ui.game.phaseSeq || 0) + 1;
   ui.game.scoringPhase = false;
   ui.game.deadKeys = [];
   ui.online.scoringAgree = { black: false, white: false };
@@ -4208,8 +5038,11 @@ function applyAcceptedProposal(prop) {
     }
   } else if (prop.kind === 'rematch') {
     const sz = prop.size || ui.game.size;
+    const nextMode = normalizeRuleMode(prop.ruleMode || ui.game.ruleMode);
+    ui.ruleMode = nextMode;
     document.getElementById('size-select').value = String(sz);
-    ui.game = new Game(sz);
+    document.getElementById('collision-mode-select').value = nextMode;
+    ui.game = new Game(sz, nextMode);
     ui.history = [];
     ui.compactMoves = [];
     ui.freedThisTurn = [];
@@ -4225,13 +5058,20 @@ function applyAcceptedProposal(prop) {
 // ===== Bot Turn Execution =====
 function submitBotModeMove(humanMove) {
   if (!ui.game || ui.game.gameOver) return;
-  const lastWasPass = Boolean(
-    ui.lastResult &&
-    ((ui.botHumanColor === T_BLACK && ui.lastResult.bMove && ui.lastResult.bMove.type === 'pass') ||
-     (ui.botHumanColor === T_WHITE && ui.lastResult.wMove && ui.lastResult.wMove.type === 'pass'))
-  );
   const botColor = ui.botHumanColor === T_BLACK ? T_WHITE : T_BLACK;
-  const botMove = chooseBotMove(ui.game, botColor, lastWasPass || humanMove.type === 'pass');
+  let botMove;
+  if (ui.game.subPhase === 'reopen-pick') {
+    botMove = chooseBotMandatoryReopen(ui.game, botColor, ui.botLevel);
+  } else if (ui.game.subPhase === 'concede-pick') {
+    botMove = chooseBotConcessionMove(ui.game, botColor, ui.botLevel);
+  } else {
+    const lastWasPass = Boolean(
+      ui.lastResult &&
+      ((ui.botHumanColor === T_BLACK && ui.lastResult.bMove && ui.lastResult.bMove.type === 'pass') ||
+       (ui.botHumanColor === T_WHITE && ui.lastResult.wMove && ui.lastResult.wMove.type === 'pass'))
+    );
+    botMove = chooseBotMove(ui.game, botColor, lastWasPass || humanMove.type === 'pass');
+  }
   const bMove = ui.botHumanColor === T_BLACK ? humanMove : botMove;
   const wMove = ui.botHumanColor === T_WHITE ? humanMove : botMove;
   ui.previewPoint = null;
@@ -4287,9 +5127,8 @@ function undoPressed() {
     ui.whiteMove = null;
     ui.previewPoint = null;
     ui.hoveredPoint = null;
-    const hasCollisions = ui.game.listCollisions().length > 0;
-    setPhase(hasCollisions ? 'negotiation' : 'black-pick');
-    showToast('Cancelled picks for this turn.');
+    setPhase('black-pick');
+    showToast('Cancelled picks for this step.');
     return;
   }
   if (ui.history.length === 0) return;
@@ -4303,9 +5142,8 @@ function undoPressed() {
   ui.previewPoint = null;
   ui.hoveredPoint = null;
   ui.lastResult = null;
-  const hasCollisions = ui.game.listCollisions().length > 0;
-  setPhase(hasCollisions ? 'negotiation' : 'black-pick');
-  showToast(`Undid turn ${entry.turn}.`);
+  setPhase(ui.game.scoringPhase ? 'scoring' : 'black-pick');
+  showToast(`Undid step on Turn ${entry.turn}.`);
 }
 
 // ===== UI Rendering & Phase Management =====
@@ -4323,28 +5161,163 @@ function syncModeTabs() {
   document.getElementById('mode-hotseat-btn').classList.toggle('active', ui.mode === 'hotseat');
 }
 
-function renderCollisionChips(collisionPanel, allowProposal) {
-  const collisions = ui.game.listCollisions();
+function formatSubmittedActionLabel(act) {
+  if (!act) return 'your choice';
+  if (act.type === 'pass') return 'Pass';
+  if (act.type === 'reopen') return `Reopen ${coordName(act.x, act.y)}`;
+  if (act.type === 'concede') {
+    const closed = ui.game ? ui.game.listClosedCollisions() : [];
+    return closed.map(c => {
+      const k = `${c.x},${c.y}`;
+      const st = (act.choices && act.choices[k] === 'give') ? 'Give' : 'Take';
+      return `${st} ${coordName(c.x, c.y)}`;
+    }).join(', ') || 'Concession choices';
+  }
+  return coordName(act.x, act.y);
+}
+
+function renderCollisionChips(collisionPanel, interactiveReopenPick) {
+  const game = ui.game;
+  const collisions = game.listCollisions();
   if (collisions.length === 0) return;
+
+  if (game.ruleMode === MODE_PERIODIC3 && game.subPhase === 'play') {
+    const closedCnt = collisions.filter(c => c.isClosed).length;
+    if (closedCnt >= 3 && game.reopenCooldown > 0) {
+      const note = document.createElement('div');
+      note.className = 'collision-note';
+      note.textContent = `⏱ ${closedCnt} closed collisions — mandatory reopen in ${game.reopenCooldown} ${game.reopenCooldown === 1 ? 'turn' : 'turns'}`;
+      collisionPanel.appendChild(note);
+    }
+  }
+
   const list = document.createElement('div');
   list.className = 'collision-list';
+  const target = game.closedStrikeTarget();
   for (const c of collisions) {
     const chip = document.createElement('span');
-    if (c.strikes === 1) {
-      chip.className = 'chip open';
-      chip.textContent = `${coordName(c.x, c.y)} · open`;
-    } else {
-      chip.className = 'chip closed';
-      if (allowProposal) {
-        chip.innerHTML = `${coordName(c.x, c.y)} · closed <button type="button">Reopen</button>`;
-        chip.querySelector('button').addEventListener('click', () => freeCollision(c.x, c.y));
-      } else {
-        chip.textContent = `${coordName(c.x, c.y)} · closed`;
+    const cName = coordName(c.x, c.y);
+    if (c.isClosed) {
+      const isSelected = Boolean(interactiveReopenPick && ui.previewPoint && ui.previewPoint.x === c.x && ui.previewPoint.y === c.y);
+      chip.className = 'chip closed' + (interactiveReopenPick ? ' pickable' : '') + (isSelected ? ' selected-pick' : '');
+      chip.textContent = interactiveReopenPick
+        ? (isSelected ? `✓ Reopen ${cName}` : `${cName} · Tap to reopen`)
+        : `${cName} · closed (X)`;
+      if (interactiveReopenPick) {
+        chip.addEventListener('click', () => {
+          ui.previewPoint = isSelected ? null : { x: c.x, y: c.y };
+          sfx.play('stone');
+          drawBoard();
+          updateUI();
+        });
       }
+    } else if (c.isCooldown) {
+      chip.className = 'chip cooldown';
+      chip.textContent = `${cName} · 1-turn cooldown (${c.strikes}/${target})`;
+    } else {
+      chip.className = 'chip open';
+      chip.textContent = game.ruleMode === MODE_KO3
+        ? `${cName} · open (${c.strikes}/${target})`
+        : `${cName} · open`;
     }
     list.appendChild(chip);
   }
   collisionPanel.appendChild(list);
+}
+
+function renderConcessionCard(container, color, onSubmitLabel, onSubmitFn) {
+  const game = ui.game;
+  const closed = game.listClosedCollisions();
+  const draft = ensureConcedeDraftForColor(game, color);
+  const card = document.createElement('div');
+  card.className = 'concede-card';
+
+  const intro = document.createElement('div');
+  intro.style.fontSize = '13px';
+  intro.style.color = 'var(--ink)';
+  intro.innerHTML =
+    `<strong>Final Closed-Collision Concession (${color === T_BLACK ? 'Black ●' : 'White ○'}):</strong> ` +
+    `Choose whether you want to take each remaining collision or are willing to give it to your opponent. ` +
+    `Compatible points fill in; incompatible points stay closed and the game ends.`;
+  card.appendChild(intro);
+
+  let giveCount = 0, takeCount = 0;
+  for (const c of closed) {
+    const k = `${c.x},${c.y}`;
+    const cur = draft.choices[k] === 'give' ? 'give' : 'take';
+    if (cur === 'give') giveCount++; else takeCount++;
+    const cName = coordName(c.x, c.y);
+
+    const row = document.createElement('div');
+    row.className = 'concede-row';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'concede-coord';
+    lbl.textContent = `${cName} (X)`;
+    row.appendChild(lbl);
+
+    const opts = document.createElement('div');
+    opts.className = 'concede-opts';
+
+    const takeBtn = document.createElement('button');
+    takeBtn.type = 'button';
+    takeBtn.className = 'concede-opt-btn' + (cur === 'take' ? ' active-take' : '');
+    takeBtn.textContent = cur === 'take' ? `✓ Want to Take ${cName}` : `Want to Take ${cName}`;
+    takeBtn.addEventListener('click', () => {
+      draft.choices[k] = 'take';
+      sfx.play('stone');
+      updateUI();
+      drawBoard();
+    });
+
+    const giveBtn = document.createElement('button');
+    giveBtn.type = 'button';
+    giveBtn.className = 'concede-opt-btn' + (cur === 'give' ? ' active-give' : '');
+    giveBtn.textContent = cur === 'give' ? `✓ Willing to Give ${cName}` : `Give ${cName} to Opponent`;
+    giveBtn.addEventListener('click', () => {
+      draft.choices[k] = 'give';
+      sfx.play('stone');
+      updateUI();
+      drawBoard();
+    });
+
+    opts.appendChild(takeBtn);
+    opts.appendChild(giveBtn);
+    row.appendChild(opts);
+    card.appendChild(row);
+  }
+
+  if (closed.length === 2 && giveCount === 1 && takeCount === 1) {
+    const swapLbl = document.createElement('label');
+    swapLbl.className = 'concede-swap-label';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(draft.requireSwap);
+    cb.addEventListener('change', () => {
+      draft.requireSwap = cb.checked;
+      updateUI();
+    });
+    const span = document.createElement('span');
+    span.textContent = '1-for-1 trade only (only give my point away if opponent gives me the other point)';
+    swapLbl.appendChild(cb);
+    swapLbl.appendChild(span);
+    card.appendChild(swapLbl);
+  }
+
+  container.appendChild(card);
+
+  addActionButton(onSubmitLabel, 'primary', () => {
+    const cleanChoices = {};
+    for (const c of closed) {
+      const k = `${c.x},${c.y}`;
+      cleanChoices[k] = draft.choices[k] === 'give' ? 'give' : 'take';
+    }
+    onSubmitFn({
+      type: 'concede',
+      choices: cleanChoices,
+      requireSwap: Boolean(closed.length === 2 && giveCount === 1 && takeCount === 1 && draft.requireSwap)
+    });
+  });
 }
 
 function formatWinnerSummary(game, s) {
@@ -4449,6 +5422,13 @@ function updateUI() {
   if (!ui.game) return;
   const game = ui.game;
 
+  const modeSelectEl = document.getElementById('collision-mode-select');
+  if (modeSelectEl && modeSelectEl.value !== game.ruleMode) {
+    modeSelectEl.value = game.ruleMode;
+  }
+  const koLegendEl = document.getElementById('legend-ko-item');
+  if (koLegendEl) koLegendEl.hidden = game.ruleMode !== MODE_KO3;
+
   // Score cards & "YOU" highlight
   // Live area scores are hidden during active play (as in real Go), except during
   // end-of-game scoring/game-over or when toggled on in Online Multiplayer Debug Room.
@@ -4515,6 +5495,7 @@ function updateUI() {
     statusBadge.className = 'badge ' + (ui.online.connected ? 'live' : 'wait');
     document.getElementById('room-seat-badge').textContent =
       ui.online.myColor === T_BLACK ? 'Viewing: Black ●' : 'Viewing: White ○';
+    document.getElementById('room-mode-badge').textContent = formatRuleModeShort(game.ruleMode);
     document.getElementById('sim-switch-seat-btn').hidden = !isSimDebug;
     const debugLiveBtn = document.getElementById('debug-live-score-btn');
     debugLiveBtn.hidden = !isSimDebug;
@@ -4531,8 +5512,8 @@ function updateUI() {
     }
 
     // High-visibility Proposal Banner & Tab Notification
-    const bLockedNow = Boolean(ui.online.commits.black && ui.online.commits.black.turn === game.turn);
-    const wLockedNow = Boolean(ui.online.commits.white && ui.online.commits.white.turn === game.turn);
+    const bLockedNow = isSeatLockedForCurrentAction(T_BLACK);
+    const wLockedNow = isSeatLockedForCurrentAction(T_WHITE);
     const myLockedNow = ui.online.myColor === T_BLACK ? bLockedNow : wLockedNow;
 
     if (ui.online.proposal) {
@@ -4597,8 +5578,9 @@ function updateUI() {
           yesLabel = '✓ Agree to Undo Turn';
         } else if (p.kind === 'rematch') {
           const sz = p.size || game.size;
-          headlineHtml = `${who} proposes starting a new ${sz}×${sz} game`;
-          noteHtml = `<div class="proposal-note">Agreeing clears the current board and begins Turn 1.</div>`;
+          const mLabel = formatRuleModeShort(normalizeRuleMode(p.ruleMode || game.ruleMode));
+          headlineHtml = `${who} proposes starting a new ${sz}×${sz} game (${mLabel})`;
+          noteHtml = `<div class="proposal-note">Agreeing clears the current board and begins Turn 1 under <strong>${mLabel}</strong>.</div>`;
           yesLabel = '✓ Agree & Start New Game';
         }
 
@@ -4661,7 +5643,7 @@ function updateUI() {
       } else {
         addActionButton('Propose rematch', 'primary', () => {
           const sz = parseInt(document.getElementById('size-select').value, 10) || game.size;
-          sendProposal('rematch', { size: sz });
+          sendProposal('rematch', { size: sz, ruleMode: getSelectedRuleMode() });
         });
       }
       addActionButton('History', '', () => openHistory());
@@ -4670,8 +5652,8 @@ function updateUI() {
 
     // Commit status pills
     commitStrip.hidden = false;
-    const bLocked = Boolean(ui.online.commits.black && ui.online.commits.black.turn === game.turn);
-    const wLocked = Boolean(ui.online.commits.white && ui.online.commits.white.turn === game.turn);
+    const bLocked = isSeatLockedForCurrentAction(T_BLACK);
+    const wLocked = isSeatLockedForCurrentAction(T_WHITE);
     document.getElementById('commit-black').classList.toggle('ready', bLocked);
     document.getElementById('commit-white').classList.toggle('ready', wLocked);
     document.getElementById('commit-black-state').textContent = bLocked ? '🔒 Locked in' : 'Choosing…';
@@ -4679,17 +5661,50 @@ function updateUI() {
 
     const myCol = ui.online.myColor;
     const myLocked = myCol === T_BLACK ? bLocked : wLocked;
-    renderCollisionChips(collisionPanel, !ui.online.proposal && !game.gameOver);
+    const seatLabel = myCol === T_BLACK ? 'Black ●' : 'White ○';
+
+    if (game.subPhase === 'reopen-pick') {
+      const closedCnt = game.listClosedCollisions().length;
+      renderCollisionChips(collisionPanel, !myLocked && !ui.online.proposal);
+      if (myLocked) {
+        const mySec = ui.online.localSecrets[myCol];
+        const lbl = (mySec && mySec.actionKey === game.actionKey()) ? formatSubmittedActionLabel(mySec.move) : 'your reopen choice';
+        status.innerHTML = `<div><strong>Mandatory Reopen — Locked in (${lbl}).</strong> Waiting for ${myCol === T_BLACK ? 'White' : 'Black'}…</div>`;
+      } else {
+        status.innerHTML = `<div><strong>Mandatory Reopen (${closedCnt} closed collisions) — ${seatLabel}:</strong> Tap one closed collision (X) to reopen. If both pick the same X, only that one reopens; otherwise both reopen.</div>`;
+        if (ui.previewPoint) {
+          const pt = ui.previewPoint;
+          addActionButton(`Lock in Reopen ${coordName(pt.x, pt.y)}`, 'primary', () => {
+            lockInOnlineMove({ type: 'reopen', x: pt.x, y: pt.y });
+          });
+        }
+      }
+      addActionButton('🏳 Resign', 'danger', () => promptResign(myCol));
+      return;
+    }
+
+    if (game.subPhase === 'concede-pick') {
+      if (myLocked) {
+        const mySec = ui.online.localSecrets[myCol];
+        const lbl = (mySec && mySec.actionKey === game.actionKey()) ? formatSubmittedActionLabel(mySec.move) : 'your choices';
+        status.innerHTML = `<div><strong>Final Concession — Locked in (${lbl}).</strong> Waiting for ${myCol === T_BLACK ? 'White' : 'Black'}…</div>`;
+      } else {
+        status.innerHTML = `<div><strong>Endgame Closed-Collision Concession — ${seatLabel}:</strong> Both players passed with ≤ 2 closed collisions remaining.</div>`;
+        renderConcessionCard(collisionPanel, myCol, 'Lock in Final Choices', (act) => lockInOnlineMove(act));
+      }
+      return;
+    }
+
+    renderCollisionChips(collisionPanel, false);
 
     if (myLocked) {
       const mySec = ui.online.localSecrets[myCol];
-      const myMoveLabel = (mySec && mySec.turn === game.turn)
-        ? (mySec.move.type === 'pass' ? 'Pass' : coordName(mySec.move.x, mySec.move.y))
+      const myMoveLabel = (mySec && mySec.actionKey === game.actionKey())
+        ? formatSubmittedActionLabel(mySec.move)
         : 'your move';
       status.innerHTML = `<div><strong>Turn ${game.turn} — Locked in (${myMoveLabel}).</strong> Waiting for ${myCol === T_BLACK ? 'White' : 'Black'} to lock in…</div>`;
       addActionButton('🏳 Resign', 'danger', () => promptResign(myCol));
     } else {
-      const seatLabel = myCol === T_BLACK ? 'Black ●' : 'White ○';
       status.innerHTML = `<div><strong>Turn ${game.turn} — You are ${seatLabel}.</strong> Click a playable point, then lock in your move.</div>`;
       if (ui.previewPoint) {
         const pt = ui.previewPoint;
@@ -4697,8 +5712,11 @@ function updateUI() {
           lockInOnlineMove({ type: 'place', x: pt.x, y: pt.y });
         });
       }
+      const passHint = game.ruleMode === MODE_KO3 && game.listClosedCollisions().length > 2
+        ? 'Lock in a pass? (If both pass with 3+ closed collisions, all closed collisions will reopen!)'
+        : 'Lock in a pass for this turn? (Both passing triggers endgame resolution/scoring.)';
       addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'Lock in a pass for this turn? (Both passing ends the game.)', 'Lock in Pass', () => {
+        askConfirm('Pass turn?', passHint, 'Lock in Pass', () => {
           lockInOnlineMove({ type: 'pass' });
         });
       });
@@ -4744,6 +5762,8 @@ function updateUI() {
         drawBoard();
       });
       addActionButton('Resume Play', '', () => {
+        game.subPhase = 'play';
+        game.phaseSeq = (game.phaseSeq || 0) + 1;
         game.scoringPhase = false;
         game.deadKeys = [];
         ui.turnStartSnapshot = snapshotGame(game);
@@ -4761,8 +5781,28 @@ function updateUI() {
       return;
     }
 
-    renderCollisionChips(collisionPanel, true);
     const seatName = ui.botHumanColor === T_BLACK ? 'Black ●' : 'White ○';
+    if (game.subPhase === 'reopen-pick') {
+      const closedCnt = game.listClosedCollisions().length;
+      renderCollisionChips(collisionPanel, true);
+      status.innerHTML = `<div><strong>Mandatory Reopen (${closedCnt} closed collisions) — ${seatName}:</strong> Tap one closed collision (X) to reopen. The bot picks simultaneously.</div>`;
+      if (ui.previewPoint) {
+        const pt = ui.previewPoint;
+        addActionButton(`Confirm Reopen ${coordName(pt.x, pt.y)}`, 'primary', () => {
+          submitBotModeMove({ type: 'reopen', x: pt.x, y: pt.y });
+        });
+      }
+      addActionButton('🏳 Resign', 'danger', () => promptResign(ui.botHumanColor));
+      return;
+    }
+
+    if (game.subPhase === 'concede-pick') {
+      status.innerHTML = `<div><strong>Endgame Closed-Collision Concession — ${seatName}:</strong> Both sides passed with ≤ 2 closed collisions remaining.</div>`;
+      renderConcessionCard(collisionPanel, ui.botHumanColor, 'Confirm Final Choices', (act) => submitBotModeMove(act));
+      return;
+    }
+
+    renderCollisionChips(collisionPanel, false);
     status.innerHTML = `<div><strong>Turn ${game.turn} — Choose your move (${seatName}).</strong> The bot reveals simultaneously with you.</div>`;
     if (ui.previewPoint) {
       const pt = ui.previewPoint;
@@ -4780,36 +5820,44 @@ function updateUI() {
   }
 
   // ---- MODE 3: LOCAL HOT-SEAT ----
-  const collisions = game.listCollisions();
-  const closedColl = collisions.filter(c => c.strikes === 2);
-
   switch (ui.phase) {
-    case 'negotiation': {
-      if (collisions.length === 0) { setPhase('black-pick'); return; }
-      const hint = closedColl.length === 0
-        ? 'Only open collisions on the board — they resolve by play.'
-        : 'Either player may tap Reopen on a closed collision to reopen it (both must agree).';
-      status.innerHTML = `<div><strong>Turn ${game.turn} — Negotiation.</strong> ${hint}</div>`;
-      renderCollisionChips(collisionPanel, true);
-      addActionButton('Ready to play', 'primary', () => setPhase('black-pick'));
-      break;
-    }
+    case 'negotiation':
+      setPhase('black-pick');
+      return;
 
     case 'black-pick':
-      status.innerHTML = `<div><strong>Turn ${game.turn} — Black, choose your move.</strong> Click an empty point or an open collision.</div>`;
-      if (ui.previewPoint) {
-        addActionButton('Confirm move', 'primary', () => {
-          ui.blackMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
+      if (game.subPhase === 'reopen-pick') {
+        renderCollisionChips(collisionPanel, true);
+        status.innerHTML = `<div><strong>Mandatory Reopen — Black ●:</strong> Tap one closed collision (X) to reopen.</div>`;
+        if (ui.previewPoint) {
+          addActionButton(`Confirm Reopen ${coordName(ui.previewPoint.x, ui.previewPoint.y)}`, 'primary', () => {
+            ui.blackMove = { type: 'reopen', x: ui.previewPoint.x, y: ui.previewPoint.y };
+            confirmHotseatMove();
+          });
+        }
+      } else if (game.subPhase === 'concede-pick') {
+        status.innerHTML = `<div><strong>Endgame Closed-Collision Concession — Black ●:</strong> Choose Take or Give for each remaining X.</div>`;
+        renderConcessionCard(collisionPanel, T_BLACK, 'Confirm Black Choices', (act) => {
+          ui.blackMove = act;
           confirmHotseatMove();
         });
+      } else {
+        renderCollisionChips(collisionPanel, false);
+        status.innerHTML = `<div><strong>Turn ${game.turn} — Black, choose your move.</strong> Click an empty point or a playable open collision.</div>`;
+        if (ui.previewPoint) {
+          addActionButton('Confirm move', 'primary', () => {
+            ui.blackMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
+            confirmHotseatMove();
+          });
+        }
+        addActionButton('Pass', 'danger', () => {
+          askConfirm('Pass turn?', 'Black will pass this turn.', 'Pass', () => {
+            ui.blackMove = { type: 'pass' };
+            confirmHotseatMove();
+          });
+        });
+        addActionButton('🏳 Resign', 'danger', () => promptResign(T_BLACK));
       }
-      addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'Black will pass this turn.', 'Pass', () => {
-          ui.blackMove = { type: 'pass' };
-          confirmHotseatMove();
-        });
-      });
-      addActionButton('🏳 Resign', 'danger', () => promptResign(T_BLACK));
       break;
 
     case 'pass-to-white':
@@ -4817,24 +5865,42 @@ function updateUI() {
       passOverlay.hidden = false;
       document.getElementById('pass-icon').textContent = '🤝';
       document.getElementById('pass-title').textContent = 'Pass to White';
-      document.getElementById('pass-message').textContent = 'Black has chosen. Hand the device to the White player.';
+      document.getElementById('pass-message').textContent = 'Black has locked in. Hand the device to the White player.';
       break;
 
     case 'white-pick':
-      status.innerHTML = `<div><strong>Turn ${game.turn} — White, choose your move.</strong> Click an empty point or an open collision.</div>`;
-      if (ui.previewPoint) {
-        addActionButton('Confirm move', 'primary', () => {
-          ui.whiteMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
+      if (game.subPhase === 'reopen-pick') {
+        renderCollisionChips(collisionPanel, true);
+        status.innerHTML = `<div><strong>Mandatory Reopen — White ○:</strong> Tap one closed collision (X) to reopen.</div>`;
+        if (ui.previewPoint) {
+          addActionButton(`Confirm Reopen ${coordName(ui.previewPoint.x, ui.previewPoint.y)}`, 'primary', () => {
+            ui.whiteMove = { type: 'reopen', x: ui.previewPoint.x, y: ui.previewPoint.y };
+            confirmHotseatMove();
+          });
+        }
+      } else if (game.subPhase === 'concede-pick') {
+        status.innerHTML = `<div><strong>Endgame Closed-Collision Concession — White ○:</strong> Choose Take or Give for each remaining X.</div>`;
+        renderConcessionCard(collisionPanel, T_WHITE, 'Confirm White Choices', (act) => {
+          ui.whiteMove = act;
           confirmHotseatMove();
         });
+      } else {
+        renderCollisionChips(collisionPanel, false);
+        status.innerHTML = `<div><strong>Turn ${game.turn} — White, choose your move.</strong> Click an empty point or a playable open collision.</div>`;
+        if (ui.previewPoint) {
+          addActionButton('Confirm move', 'primary', () => {
+            ui.whiteMove = { type: 'place', x: ui.previewPoint.x, y: ui.previewPoint.y };
+            confirmHotseatMove();
+          });
+        }
+        addActionButton('Pass', 'danger', () => {
+          askConfirm('Pass turn?', 'White will pass this turn.', 'Pass', () => {
+            ui.whiteMove = { type: 'pass' };
+            confirmHotseatMove();
+          });
+        });
+        addActionButton('🏳 Resign', 'danger', () => promptResign(T_WHITE));
       }
-      addActionButton('Pass', 'danger', () => {
-        askConfirm('Pass turn?', 'White will pass this turn.', 'Pass', () => {
-          ui.whiteMove = { type: 'pass' };
-          confirmHotseatMove();
-        });
-      });
-      addActionButton('🏳 Resign', 'danger', () => promptResign(T_WHITE));
       break;
 
     case 'reveal':
@@ -4867,13 +5933,15 @@ function updateUI() {
         drawBoard();
       });
       addActionButton('Resume Play', '', () => {
+        game.subPhase = 'play';
+        game.phaseSeq = (game.phaseSeq || 0) + 1;
         game.scoringPhase = false;
         game.deadKeys = [];
         ui.blackMove = null;
         ui.whiteMove = null;
         ui.lastResult = null;
         ui.turnStartSnapshot = snapshotGame(game);
-        setPhase(game.listCollisions().length > 0 ? 'negotiation' : 'black-pick');
+        setPhase('black-pick');
         showToast(`Resumed play on Turn ${game.turn}.`);
       });
       break;
@@ -4908,7 +5976,9 @@ function confirmHotseatMove() {
 
 function doHotseatReveal() {
   const res = recordAndAdvanceTurn(ui.blackMove, ui.whiteMove);
-  if (res && res.type === 'scoring-start') {
+  ui.blackMove = null;
+  ui.whiteMove = null;
+  if (res && (res.type === 'scoring-start' || res.type === 'concede-resolved')) {
     setPhase('scoring');
     return;
   }
@@ -4922,8 +5992,10 @@ function nextHotseatTurn() {
   ui.turnStartSnapshot = snapshotGame(ui.game);
   if (ui.game.gameOver) {
     setPhase('gameover');
+  } else if (ui.game.scoringPhase) {
+    setPhase('scoring');
   } else {
-    setPhase(ui.game.listCollisions().length > 0 ? 'negotiation' : 'black-pick');
+    setPhase('black-pick');
   }
 }
 
@@ -4974,17 +6046,51 @@ function coordName(x, y) {
   return `${letters[x]}${ui.game.size - y}`;
 }
 
+function formatHistoryMoveStr(mv) {
+  if (!mv || mv.type === 'pass') return 'pass';
+  if (mv.type === 'reopen') return `reopen ${coordName(mv.x, mv.y)}`;
+  if (mv.type === 'concede') {
+    const entries = Object.entries(mv.choices || {});
+    if (entries.length === 0) return 'concede';
+    return entries.map(([k, v]) => {
+      const [x, y] = k.split(',').map(Number);
+      return `${v === 'give' ? 'give' : 'take'} ${coordName(x, y)}`;
+    }).join(', ');
+  }
+  return coordName(mv.x, mv.y);
+}
+
 function resultMessage(r) {
   const b = r.bMove, w = r.wMove;
-  const bStr = b.type === 'pass' ? 'pass' : coordName(b.x, b.y);
-  const wStr = w.type === 'pass' ? 'pass' : coordName(w.x, w.y);
+  const bStr = formatHistoryMoveStr(b);
+  const wStr = formatHistoryMoveStr(w);
   switch (r.type) {
     case 'scoring-start':
       return `<strong>Both players passed.</strong> Confirm dead stones to finalize the area score.`;
+    case 'mass-reopen': {
+      const list = (r.reopened || []).map(p => coordName(p.x, p.y)).join(', ');
+      return `<strong>Closed-Collision Resolution!</strong> Both passed with ${r.count} closed collisions — reopened all (${list}). Play continues until ≤ 2 closed collisions remain at double-pass.`;
+    }
+    case 'concede-start': {
+      const list = (r.closed || []).map(p => coordName(p.x, p.y)).join(' & ');
+      return `<strong>Final Collision Concession.</strong> Both passed with ${r.closed.length} closed ${r.closed.length === 1 ? 'collision' : 'collisions'} (${list}) remaining.`;
+    }
+    case 'concede-resolved': {
+      const filledStr = (r.filled && r.filled.length > 0)
+        ? 'Filled: ' + r.filled.map(f => `${coordName(f.x, f.y)} → ${f.color === T_BLACK ? 'Black' : 'White'}`).join(', ') + '.'
+        : 'No compatible concessions — closed collision(s) remain on the board.';
+      return `<strong>Final Concession Resolved.</strong> ${filledStr} Confirm dead stones to finalize the score.`;
+    }
+    case 'mandatory-reopen': {
+      const list = (r.reopened || []).map(p => coordName(p.x, p.y)).join(' & ');
+      return `<strong>Mandatory Reopen:</strong> Black picked ${coordName(b.x, b.y)} · White picked ${coordName(w.x, w.y)} — reopened <strong>${list}</strong>.`;
+    }
+    case 'collision-cooldown':
+      return `<strong>Collision (${r.strikes}/3)!</strong> Both chose ${coordName(r.x, r.y)}. On <em>1-turn Ko cooldown</em> next turn (still a liberty), then reopens.`;
     case 'collision-open':
       return `<strong>Collision!</strong> Both chose ${coordName(r.x, r.y)}. It is now an <em>open collision</em> — playable, still a liberty.`;
     case 'collision-closed':
-      return `<strong>Closed collision.</strong> Both chose ${coordName(r.x, r.y)} again. It is now <em>closed</em> — still a liberty, not playable unless reopened by agreement.`;
+      return `<strong>Closed collision (X).</strong> Both chose ${coordName(r.x, r.y)} (strike ${r.strikes || ''}). Still a permanent liberty, not directly playable.`;
     case 'mutual-suicide': {
       let msg = `<strong>Mutual suicide.</strong> Both stones had no liberties, so they became <em>neutrals</em> at ${r.points.map(p => coordName(p.x, p.y)).join(' and ')}.`;
       if (r.captured && r.captured.length > 0) {
@@ -5010,6 +6116,15 @@ function shortResult(r) {
   switch (r.type) {
     case 'gameover': return 'Both pass — game over';
     case 'scoring-start': return 'Both pass — scoring';
+    case 'mass-reopen': return `Reopened ${r.count} closed collisions`;
+    case 'concede-start': return `Both pass — final concession (${r.closed.length} X)`;
+    case 'concede-resolved':
+      return (r.filled && r.filled.length > 0)
+        ? 'Conceded: ' + r.filled.map(f => `${coordName(f.x, f.y)}→${f.color === T_BLACK ? 'B' : 'W'}`).join(' ')
+        : 'Concession: none filled';
+    case 'mandatory-reopen':
+      return 'Mandatory reopen: ' + (r.reopened || []).map(p => coordName(p.x, p.y)).join(', ');
+    case 'collision-cooldown': return `Collision (${r.strikes}/3 cooldown) at ${coordName(r.x, r.y)}`;
     case 'collision-open': return `Open collision at ${coordName(r.x, r.y)}`;
     case 'collision-closed': return `Closed collision at ${coordName(r.x, r.y)}`;
     case 'mutual-suicide':
@@ -5031,7 +6146,8 @@ function shortResult(r) {
 // ===== Lifecycle & Mode Switching =====
 function startFreshLocalOrBotGame() {
   const size = parseInt(document.getElementById('size-select').value, 10) || 9;
-  ui.game = new Game(size);
+  ui.ruleMode = getSelectedRuleMode();
+  ui.game = new Game(size, ui.ruleMode);
   ui.blackMove = null;
   ui.whiteMove = null;
   ui.previewPoint = null;
@@ -5107,8 +6223,8 @@ function renderHistoryList() {
     const item = document.createElement('div');
     item.className = 'history-item';
     item.dataset.index = i;
-    const bStr = h.blackMove.type === 'pass' ? 'pass' : coordName(h.blackMove.x, h.blackMove.y);
-    const wStr = h.whiteMove.type === 'pass' ? 'pass' : coordName(h.whiteMove.x, h.whiteMove.y);
+    const bStr = formatHistoryMoveStr(h.blackMove);
+    const wStr = formatHistoryMoveStr(h.whiteMove);
     item.innerHTML = `
       <div class="history-item-head">
         <span class="history-turn">Turn ${h.turn}</span>
@@ -5130,11 +6246,11 @@ function selectHistoryTurn(index) {
   document.querySelectorAll('.history-item').forEach(el => el.classList.remove('active'));
   const item = document.querySelector(`.history-item[data-index="${index}"]`);
   if (item) item.classList.add('active');
-  drawHistoryBoard(h.after.board);
+  drawHistoryBoard(h.after.board, { ruleMode: h.after.ruleMode || ui.game.ruleMode, turn: h.after.turn || h.turn });
   document.getElementById('history-preview-label').textContent = `After turn ${h.turn}`;
 }
 
-function drawHistoryBoard(board) {
+function drawHistoryBoard(board, opts) {
   const c = document.getElementById('history-canvas');
   const size = ui.game.size;
   const dpr = window.devicePixelRatio || 1;
@@ -5146,7 +6262,7 @@ function drawHistoryBoard(board) {
   const pad = cssW * 0.082;
   const pixels = cssW - pad * 2;
   const cell = pixels / (size - 1);
-  renderBoardCore(hctx, cssW, size, board, pad, pixels, cell);
+  renderBoardCore(hctx, cssW, size, board, pad, pixels, cell, opts);
 }
 
 // ===== Download modal & exports =====
@@ -5221,11 +6337,11 @@ function downloadTurnsPNG() {
     const x = pad + col * cellW;
     const y = titleH + row * cellH;
 
-    const off = renderBoardToCanvas(h.after.board, boardCSS);
+    const off = renderBoardToCanvas(h.after.board, boardCSS, { ruleMode: h.after.ruleMode || ui.game.ruleMode, turn: h.after.turn || h.turn });
     cx.drawImage(off, x, y, boardCSS, boardCSS);
 
-    const bStr = h.blackMove.type === 'pass' ? 'pass' : coordName(h.blackMove.x, h.blackMove.y);
-    const wStr = h.whiteMove.type === 'pass' ? 'pass' : coordName(h.whiteMove.x, h.whiteMove.y);
+    const bStr = formatHistoryMoveStr(h.blackMove);
+    const wStr = formatHistoryMoveStr(h.whiteMove);
 
     cx.fillStyle = '#5a3d1e';
     cx.font = 'bold 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -5267,10 +6383,11 @@ function downloadGameRecordHTML() {
 
   const turns = ui.history.map((h, idx) => {
     const isLast = idx === ui.history.length - 1;
-    const off = renderBoardToCanvas(h.after.board, 200, isLast ? finalOverlayOpts : null);
+    const turnOpts = { ruleMode: h.after.ruleMode || ui.game.ruleMode, turn: h.after.turn || h.turn };
+    const off = renderBoardToCanvas(h.after.board, 200, isLast && finalOverlayOpts ? { ...turnOpts, ...finalOverlayOpts } : turnOpts);
     const dataUrl = off.toDataURL('image/png');
-    const bStr = h.blackMove.type === 'pass' ? 'pass' : coordName(h.blackMove.x, h.blackMove.y);
-    const wStr = h.whiteMove.type === 'pass' ? 'pass' : coordName(h.whiteMove.x, h.whiteMove.y);
+    const bStr = formatHistoryMoveStr(h.blackMove);
+    const wStr = formatHistoryMoveStr(h.whiteMove);
     return { turn: h.turn, bStr, wStr, dataUrl, result: shortResult(h.result) };
   });
 
@@ -5342,8 +6459,9 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '18-online',
+    version: '19-online',
     mode: ui.mode,
+    ruleMode: ui.game.ruleMode,
     boardSize: ui.game.size,
     date: new Date().toISOString(),
     deadStonesRemoved: [...(ui.game.deadKeys || [])],
@@ -5447,6 +6565,7 @@ document.getElementById('debug-live-score-btn').addEventListener('click', () => 
 });
 document.getElementById('debug-score-btn').addEventListener('click', () => {
   if (ui.online.transport !== 'sim' || !ui.game || ui.game.gameOver) return;
+  ui.game.subPhase = 'scoring';
   ui.game.scoringPhase = true;
   ui.game.deadKeys = autoDetectDeadStones(ui.game);
   ui.online.proposal = null;
@@ -5519,7 +6638,7 @@ document.getElementById('new-game-btn').addEventListener('click', () => {
     }
     if (ui.online.connected) {
       const sz = parseInt(document.getElementById('size-select').value, 10) || ui.game.size;
-      sendProposal('rematch', { size: sz });
+      sendProposal('rematch', { size: sz, ruleMode: getSelectedRuleMode() });
       return;
     }
     startOnlineRoom(true);
@@ -5544,7 +6663,7 @@ document.getElementById('size-select').addEventListener('change', () => {
         'Propose new board size?',
         `Propose starting a new ${nextSize}×${nextSize} game with your opponent?`,
         'Propose',
-        () => sendProposal('rematch', { size: nextSize }),
+        () => sendProposal('rematch', { size: nextSize, ruleMode: ui.game.ruleMode }),
         () => { document.getElementById('size-select').value = String(ui.game.size); }
       );
       return;
@@ -5562,6 +6681,55 @@ document.getElementById('size-select').addEventListener('change', () => {
     return;
   }
   startFreshLocalOrBotGame();
+});
+
+document.getElementById('collision-mode-select').addEventListener('change', () => {
+  const nextMode = getSelectedRuleMode();
+  safeSetStorage('tongbu_rule_mode', nextMode);
+  const modeTitle = formatRuleModeShort(nextMode);
+  if (ui.mode === 'online' && ui.online.active) {
+    if (ui.online.transport === 'sim') {
+      if (ui.game && ui.game.turn > 1 && !ui.game.gameOver) {
+        const prevMode = ui.game.ruleMode;
+        askConfirm(
+          'Switch collision mode?',
+          `Start a fresh Debug Room game using ${modeTitle}?`,
+          'Restart Debug Room',
+          () => { ui.ruleMode = nextMode; startSimulatedOnlineRoom(); },
+          () => { document.getElementById('collision-mode-select').value = prevMode; safeSetStorage('tongbu_rule_mode', prevMode); }
+        );
+        return;
+      }
+      ui.ruleMode = nextMode;
+      startSimulatedOnlineRoom();
+      return;
+    }
+    if (ui.online.connected) {
+      const prevMode = ui.game.ruleMode;
+      askConfirm(
+        'Propose new collision mode?',
+        `Propose starting a new game with your opponent using ${modeTitle}?`,
+        'Propose',
+        () => { ui.ruleMode = nextMode; sendProposal('rematch', { size: ui.game.size, ruleMode: nextMode }); },
+        () => { document.getElementById('collision-mode-select').value = prevMode; safeSetStorage('tongbu_rule_mode', prevMode); }
+      );
+      return;
+    }
+  }
+  if (ui.game && ui.game.turn > 1 && !ui.game.gameOver) {
+    const prevMode = ui.game.ruleMode;
+    askConfirm(
+      'Switch collision mode?',
+      `Switching to ${modeTitle} starts a new game. Continue?`,
+      'Start new game',
+      () => { ui.ruleMode = nextMode; startFreshLocalOrBotGame(); showToast(`Switched to ${modeTitle}.`); },
+      () => { document.getElementById('collision-mode-select').value = prevMode; safeSetStorage('tongbu_rule_mode', prevMode); }
+    );
+    return;
+  }
+  ui.ruleMode = nextMode;
+  startFreshLocalOrBotGame();
+  showToast(`Active rules: ${modeTitle}.`);
 });
 
 document.getElementById('undo-btn').addEventListener('click', undoPressed);
@@ -5683,6 +6851,8 @@ if (typeof ResizeObserver === 'function') {
 
 // ===== Startup, Session Recovery & Auto-Join from ?room=XXXXXX Invite Link =====
 window.addEventListener('load', () => {
+  const initModeSel = document.getElementById('collision-mode-select');
+  if (initModeSel) initModeSel.value = ui.ruleMode;
   startFreshLocalOrBotGame();
   try {
     const params = new URLSearchParams(window.location.search);
