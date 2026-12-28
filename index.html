@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tongbu Go Online · 同步围棋联机版</title>
 <!--
-  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v19)
+  TONGBU GO — ONLINE MULTIPLAYER, BOT & HOT-SEAT WEB EDITION (v20)
+  v20 updates:
+  • Completely removed the live scoreboard panel below the board from all normal
+    modes (Online Room, Practice vs. Bot, and Local Hot-Seat). The scoreboard
+    now exists strictly as a Debug Room tool: it only appears inside the Online
+    Multiplayer Debug Room when "Live Scoreboard" is toggled ON, and disappears
+    completely when toggled OFF or when leaving the Debug Room.
   v19 updates:
   • Fixed closed-collision life propagation in dead-stone detection so not only
     stones orthogonally touching a closed collision (X), but also stones and
@@ -797,7 +803,7 @@
     </div>
   </div>
 
-  <div class="info-grid">
+  <div class="info-grid" id="live-scoreboard" hidden>
     <div class="info-card black" id="black-card">
       <h3><span>● Black</span><span class="you-tag" id="black-you-tag" hidden>YOU</span></h3>
       <div class="value" id="black-score">0</div>
@@ -3808,6 +3814,7 @@ function resetBoardStateClean() {
 }
 
 function teardownOnlineSession(silent, notifyRemote) {
+  if (!silent) ui.debugLiveScore = false;
   const shouldNotify = notifyRemote !== undefined ? notifyRemote : !silent;
   const wasActive = ui.online.active;
   const prevTransport = ui.online.transport;
@@ -3893,6 +3900,7 @@ function getInviteUrl(code) {
 }
 
 function startOnlineRoom(isHost, requestedCode) {
+  ui.debugLiveScore = false;
   teardownOnlineSession(true);
   const size = parseInt(document.getElementById('size-select').value, 10) || 9;
   ui.ruleMode = getSelectedRuleMode();
@@ -5400,6 +5408,7 @@ function updateUI() {
   const proposalPanel = document.getElementById('proposal-panel');
   const lastTurnBanner = document.getElementById('last-turn-banner');
   const commitStrip = document.getElementById('commit-strip');
+  const liveScoreboardEl = document.getElementById('live-scoreboard');
 
   passOverlay.hidden = true;
   collisionPanel.innerHTML = '';
@@ -5408,6 +5417,7 @@ function updateUI() {
   proposalPanel.classList.remove('incoming');
   lastTurnBanner.hidden = true;
   commitStrip.hidden = true;
+  if (liveScoreboardEl) liveScoreboardEl.hidden = true;
   syncModeTabs();
   updateUndoButton();
 
@@ -5429,51 +5439,36 @@ function updateUI() {
   const koLegendEl = document.getElementById('legend-ko-item');
   if (koLegendEl) koLegendEl.hidden = game.ruleMode !== MODE_KO3;
 
-  // Score cards & "YOU" highlight
-  // Live area scores are hidden during active play (as in real Go), except during
-  // end-of-game scoring/game-over or when toggled on in Online Multiplayer Debug Room.
+  // Live Scoreboard: ONLY rendered inside Online Multiplayer Debug Room when toggled ON.
+  // Completely hidden everywhere else and disappears when toggled OFF.
   const isDebugRoom = Boolean(ui.mode === 'online' && ui.online.active && ui.online.transport === 'sim');
-  const showAreaScore = Boolean(
-    game.scoringPhase ||
-    (game.gameOver && !game.resignedBy) ||
-    (isDebugRoom && ui.debugLiveScore)
-  );
-  const blackScoreEl = document.getElementById('black-score');
-  const whiteScoreEl = document.getElementById('white-score');
-  const blackCardEl = document.getElementById('black-card');
-  const whiteCardEl = document.getElementById('white-card');
+  const showLiveScoreboard = Boolean(isDebugRoom && ui.debugLiveScore);
+  if (liveScoreboardEl) liveScoreboardEl.hidden = !showLiveScoreboard;
 
-  blackScoreEl.hidden = !showAreaScore;
-  whiteScoreEl.hidden = !showAreaScore;
-  blackCardEl.classList.toggle('captures-only', !showAreaScore);
-  whiteCardEl.classList.toggle('captures-only', !showAreaScore);
-
-  if (showAreaScore) {
+  if (showLiveScoreboard) {
+    const blackScoreEl = document.getElementById('black-score');
+    const whiteScoreEl = document.getElementById('white-score');
+    const blackCardEl = document.getElementById('black-card');
+    const whiteCardEl = document.getElementById('white-card');
     const score = game.score();
+
+    blackScoreEl.hidden = false;
+    whiteScoreEl.hidden = false;
+    blackCardEl.classList.remove('captures-only');
+    whiteCardEl.classList.remove('captures-only');
     blackScoreEl.textContent = score.black;
     whiteScoreEl.textContent = score.white;
-    if (isDebugRoom && ui.debugLiveScore && !game.scoringPhase && !game.gameOver) {
-      document.getElementById('black-captures').textContent =
-        `${score.blackStones} stones + ${score.blackTerritory} terr · ${game.captures.black} captures`;
-      document.getElementById('white-captures').textContent =
-        `${score.whiteStones} stones + ${score.whiteTerritory} terr · ${game.captures.white} captures`;
-    } else {
-      document.getElementById('black-captures').textContent = `${game.captures.black} captures`;
-      document.getElementById('white-captures').textContent = `${game.captures.white} captures`;
-    }
-  } else {
-    document.getElementById('black-captures').textContent = `${game.captures.black} captures`;
-    document.getElementById('white-captures').textContent = `${game.captures.white} captures`;
+    document.getElementById('black-captures').textContent =
+      `${score.blackStones} stones + ${score.blackTerritory} terr · ${game.captures.black} captures`;
+    document.getElementById('white-captures').textContent =
+      `${score.whiteStones} stones + ${score.whiteTerritory} terr · ${game.captures.white} captures`;
+
+    const youColor = ui.online.myColor;
+    blackCardEl.classList.toggle('you', youColor === T_BLACK);
+    whiteCardEl.classList.toggle('you', youColor === T_WHITE);
+    document.getElementById('black-you-tag').hidden = youColor !== T_BLACK;
+    document.getElementById('white-you-tag').hidden = youColor !== T_WHITE;
   }
-
-  let youColor = null;
-  if (ui.mode === 'online' && ui.online.active) youColor = ui.online.myColor;
-  else if (ui.mode === 'bot') youColor = ui.botHumanColor;
-
-  blackCardEl.classList.toggle('you', youColor === T_BLACK);
-  whiteCardEl.classList.toggle('you', youColor === T_WHITE);
-  document.getElementById('black-you-tag').hidden = youColor !== T_BLACK;
-  document.getElementById('white-you-tag').hidden = youColor !== T_WHITE;
 
   // ---- MODE 1: ONLINE ----
   if (ui.mode === 'online') {
@@ -6173,6 +6168,7 @@ function startFreshLocalOrBotGame() {
 function switchMode(nextMode) {
   if (ui.mode === nextMode) return;
   const doSwitch = () => {
+    ui.debugLiveScore = false;
     if (ui.online.active) teardownOnlineSession(true);
     ui.mode = nextMode;
     startFreshLocalOrBotGame();
@@ -6459,7 +6455,7 @@ function downloadGame() {
   }
   const data = {
     game: 'Tongbu Go · 同步围棋',
-    version: '19-online',
+    version: '20-online',
     mode: ui.mode,
     ruleMode: ui.game.ruleMode,
     boardSize: ui.game.size,
@@ -6558,8 +6554,8 @@ document.getElementById('debug-live-score-btn').addEventListener('click', () => 
   if (ui.online.transport !== 'sim') return;
   ui.debugLiveScore = !ui.debugLiveScore;
   showToast(ui.debugLiveScore
-    ? 'Live Scoreboard ON (debug/learning readout: stones + sealed territory).'
-    : 'Live Scoreboard OFF (realistic Go view: captures only until scoring).');
+    ? 'Live Scoreboard ON (showing stones, territory, and captures below the board).'
+    : 'Live Scoreboard OFF (scoreboard hidden).');
   updateUI();
   drawBoard();
 });
